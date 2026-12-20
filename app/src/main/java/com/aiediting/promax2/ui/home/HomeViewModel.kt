@@ -109,9 +109,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 aiEnhance = preset?.enhance ?: false,
                 aiDenoise = preset?.denoise ?: false
             )
-            withContext(Dispatchers.IO) { repo.upsert(project) }
+            val saved = runCatching { withContext(Dispatchers.IO) { repo.upsert(project) } }.isSuccess
             busy = false
-            onCreated(project.id)
+            if (saved) onCreated(project.id) else message = "Couldn't save the project"
         }
     }
 }

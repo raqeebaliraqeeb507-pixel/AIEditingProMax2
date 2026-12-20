@@ -149,8 +149,8 @@ class AILabViewModel(app: Application) : AndroidViewModel(app) {
                 status = "Done. Saved to Movies/AIEditingProMax2."
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                error = e.message ?: "Something went wrong"
+            } catch (e: Throwable) {
+                error = e.message ?: e.javaClass.simpleName
             } finally {
                 work.deleteRecursively()
                 running = false

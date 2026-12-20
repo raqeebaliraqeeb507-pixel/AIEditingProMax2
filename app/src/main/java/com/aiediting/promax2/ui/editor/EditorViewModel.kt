@@ -264,7 +264,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         saveJob = viewModelScope.launch {
             delay(400)
             val snapshot = project
-            withContext(Dispatchers.IO) { repo.upsert(snapshot) }
+            runCatching { withContext(Dispatchers.IO) { repo.upsert(snapshot) } }
         }
     }
 
@@ -713,7 +713,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 say(e.message ?: "Captions failed")
             } finally {
                 busy = null
@@ -803,9 +803,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
 
     override fun onCleared() {
         runCatching { repo.upsert(project) }
-        if (exportState is ExportUi.Running) exporter.cancel()
-        audio.releaseAll()
-        player.release()
+        if (exportState is ExportUi.Running) runCatching { exporter.cancel() }
+        runCatching { audio.releaseAll() }
+        runCatching { player.release() }
         super.onCleared()
     }
 
