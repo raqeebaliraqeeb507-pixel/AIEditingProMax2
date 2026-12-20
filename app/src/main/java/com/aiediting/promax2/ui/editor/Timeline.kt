@@ -226,7 +226,13 @@ private fun TimeRuler(vm: EditorViewModel, pxPerMs: Float, modifier: Modifier) {
             )
             if (major) {
                 val label = if (step < 1000) "${formatTime(t)}.${(t % 1000) / 100}" else formatTime(t)
-                drawText(measurer, label, Offset(x + 3.dp.toPx(), 1.dp.toPx()), style)
+                // Measure ourselves and draw the finished layout. The drawText(text) overload derives its
+                // max width from (canvas width - x), which goes negative near the right edge and throws.
+                val layout = measurer.measure(label, style)
+                val left = x + 3.dp.toPx()
+                if (left + layout.size.width > 0f && left < size.width) {
+                    drawText(layout, topLeft = Offset(left, 1.dp.toPx()))
+                }
             }
             t += minor
         }
