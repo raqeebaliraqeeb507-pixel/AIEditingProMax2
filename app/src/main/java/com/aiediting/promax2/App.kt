@@ -12,6 +12,24 @@ import coil.memory.MemoryCache
  * which is what powers the filmstrip thumbnails on the timeline and the project covers.
  */
 class App : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                java.io.File(filesDir, CRASH_FILE).writeText(
+                    "${java.util.Date()}\nThread: ${thread.name}\n" + android.util.Log.getStackTraceString(error)
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    companion object {
+        const val CRASH_FILE = "last_crash.txt"
+    }
+
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .components { add(VideoFrameDecoder.Factory()) }
@@ -26,6 +44,7 @@ class App : Application(), ImageLoaderFactory {
                     .maxSizePercent(0.02)
                     .build()
             }
+            .decoderDispatcher(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(2))
             .crossfade(true)
             .build()
 }

@@ -59,7 +59,8 @@ object WaveformExtractor {
             var inputDone = false
             var outputDone = false
 
-            while (!outputDone && peaks.size < MAX_PEAKS) {
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (!outputDone && peaks.size < MAX_PEAKS && System.currentTimeMillis() < deadline) {
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {

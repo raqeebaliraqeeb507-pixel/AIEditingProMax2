@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,8 @@ import com.aiediting.promax2.util.ColorLook
 import com.aiediting.promax2.util.OverlayRenderer
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 
+private val NoPaint = Any()
+
 /**
  * The 16:9 / 9:16 canvas. Shows the ExoPlayer video (with the live filter + adjustments),
  * or the photo for image clips, and draws draggable text / sticker / media overlays on top.
@@ -55,7 +60,11 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
     val matrix = remember(project.filter, project.adjustments) {
         ColorLook.previewMatrix(project.filter, project.adjustments)
     }
-    val clip = vm.currentVideoClip
+    // Derived so the canvas only recomposes when the clip actually changes, not on every playhead tick.
+    val clip by remember { derivedStateOf { vm.currentVideoClip } }
+    val paint = remember(matrix) {
+        matrix?.let { m -> Paint().apply { colorFilter = ColorMatrixColorFilter(m) } }
+    }
 
     BoxWithConstraints(
         modifier
@@ -67,15 +76,16 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
         val canvasW = constraints.maxWidth.toFloat()
         val canvasH = constraints.maxHeight.toFloat()
 
-        if (clip == null) {
+        val current = clip
+        if (current == null) {
             Text(
                 "Tap + to add video or photos",
                 color = EditorColors.TextSecondary,
                 modifier = Modifier.align(Alignment.Center)
             )
-        } else if (clip.isImage) {
+        } else if (current.isImage) {
             AsyncImage(
-                model = clip.uri,
+                model = current.uri,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
@@ -87,11 +97,12 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
                     TextureView(ctx).also { vm.player.setVideoTextureView(it) }
                 },
                 update = { tv ->
-                    if (matrix == null) {
-                        tv.setLayerType(View.LAYER_TYPE_NONE, null)
-                    } else {
-                        val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
-                        tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                    // Only touch the layer when the look really changed.
+                    val marker: Any = paint ?: NoPaint
+                    if (tv.tag !== marker) {
+                        tv.tag = marker
+                        if (paint == null) tv.setLayerType(View.LAYER_TYPE_NONE, null)
+                        else tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
                     }
                 },
                 onRelease = { tv -> vm.player.clearVideoTextureView(tv) },
@@ -101,12 +112,13 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        val ph = vm.playheadMs
-        project.overlays.forEach { o ->
-            if (ph >= o.startMs && ph < o.endMs) {
-                OverlayView(vm, o, canvasW, canvasH)
+        val visibleOverlays by remember {
+            derivedStateOf {
+                val ph = vm.playheadMs
+                vm.project.overlays.filter { ph >= it.startMs && ph < it.endMs }
             }
         }
+        visibleOverlays.forEach { o -> key(o.id) { OverlayView(vm, o, canvasW, canvasH) } }
     }
 }
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,6 +116,9 @@ fun MeScreen(settings: SettingsStore) {
             "Keys are stored on this device only and sent only to the endpoints above.",
             color = EditorColors.TextSecondary, fontSize = 11.sp
         )
+        Section("Diagnostics")
+        CrashReport()
+
         Text(
             "AI Editing Pro Max 2  ·  v0.1.0",
             color = EditorColors.TextSecondary, fontSize = 11.sp,
@@ -144,4 +148,45 @@ private fun Field(label: String, value: String, secret: Boolean = false, onChang
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+/** Shows the stack trace of the last crash (saved by App's uncaught-exception handler). */
+@Composable
+private fun CrashReport() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val file = remember { java.io.File(context.filesDir, com.aiediting.promax2.App.CRASH_FILE) }
+    var text by remember { mutableStateOf(if (file.exists()) file.readText() else "") }
+
+    if (text.isBlank()) {
+        Text("No crash recorded.", color = EditorColors.TextSecondary, fontSize = 12.sp)
+        return
+    }
+    androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(
+            text.take(3000),
+            color = EditorColors.TextSecondary, fontSize = 10.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 220.dp)
+                .background(EditorColors.Surface, RoundedCornerShape(8.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(8.dp)
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, text)
+                }
+                context.startActivity(android.content.Intent.createChooser(send, "Share crash report"))
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
+        ) { Text("Share") }
+        Button(
+            onClick = { file.delete(); text = "" },
+            colors = ButtonDefaults.buttonColors(containerColor = EditorColors.SurfaceHigh, contentColor = Color.White)
+        ) { Text("Clear") }
+    }
 }

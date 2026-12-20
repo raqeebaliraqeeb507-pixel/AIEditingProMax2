@@ -101,6 +101,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aiediting.promax2.data.AspectRatio
 import com.aiediting.promax2.data.EffectPreset
@@ -139,7 +141,17 @@ fun EditorScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as Application
-    val vm: EditorViewModel = viewModel(key = projectId, factory = EditorViewModel.Factory(app, projectId))
+    // Own the ViewModel per editor session: leaving the editor clears it, which releases ExoPlayer,
+    // the audio players and the 30 Hz tick loop. (Activity scope would keep them alive forever.)
+    val owner = remember(projectId) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+    }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    val vm: EditorViewModel = viewModel(
+        viewModelStoreOwner = owner, key = projectId, factory = EditorViewModel.Factory(app, projectId)
+    )
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 

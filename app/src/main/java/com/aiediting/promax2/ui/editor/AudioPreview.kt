@@ -28,7 +28,7 @@ class AudioPreview(private val context: Context) {
             val active = playing && playheadMs >= c.startMs && playheadMs < c.endMs
             var p = players[c.id]
             if (!active) {
-                p?.pause()
+                if (p != null) release(c.id) // free the decoder; recreated when audible again
                 continue
             }
             if (p == null) {

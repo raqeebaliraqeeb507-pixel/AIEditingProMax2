@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
@@ -107,6 +108,12 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
             }
         }
 
+        override fun onPlayerError(error: PlaybackException) {
+            pause()
+            lastPlaylistSig = null // next play() rebuilds the playlist
+            say("Playback error (${error.errorCodeName}). Check that the file is still available.")
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             applyCurrentSpeed()
         }
@@ -139,12 +146,19 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         syncPlaylist()
         viewModelScope.launch {
             while (isActive) {
-                delay(33)
-                if (isPlaying) {
-                    val t = playerTimelineMs().coerceIn(0L, project.videoDurationMs)
-                    if (t != playheadMs) playheadMs = t
+                delay(if (isPlaying) 33L else 120L)
+                try {
+                    if (isPlaying) {
+                        val t = playerTimelineMs().coerceIn(0L, project.videoDurationMs)
+                        if (t != playheadMs) playheadMs = t
+                    }
+                    audio.sync(project.audioClips, playheadMs, isPlaying)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A bad frame of bookkeeping must never take the whole app down.
+                    android.util.Log.e("EditorVM", "tick failed", e)
                 }
-                audio.sync(project.audioClips, playheadMs, isPlaying)
             }
         }
     }
@@ -789,6 +803,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
 
     override fun onCleared() {
         runCatching { repo.upsert(project) }
+        if (exportState is ExportUi.Running) exporter.cancel()
         audio.releaseAll()
         player.release()
         super.onCleared()
