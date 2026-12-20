@@ -1,0 +1,144 @@
+package com.aiediting.promax2.data
+
+import java.util.UUID
+
+fun newId(): String = UUID.randomUUID().toString()
+
+/** Canvas aspect ratio of the project. */
+enum class AspectRatio(val label: String, val w: Int, val h: Int) {
+    LANDSCAPE("16:9", 16, 9),
+    PORTRAIT("9:16", 9, 16);
+
+    val ratio: Float get() = w.toFloat() / h.toFloat()
+}
+
+/** Export resolution choices shown in the editor's top bar. */
+enum class ExportResolution(val label: String, val shortSide: Int, val fps: Int) {
+    P720("720p", 720, 30),
+    P1080("1080p", 1080, 30),
+    K4("4K 60fps", 2160, 60);
+
+    /** Output (width, height) for an aspect ratio. Always even numbers, as H.264/MPEG-4 require. */
+    fun outputSize(aspect: AspectRatio): Pair<Int, Int> =
+        if (aspect == AspectRatio.LANDSCAPE) {
+            (shortSide * 16 / 9) to shortSide
+        } else {
+            shortSide to (shortSide * 16 / 9)
+        }
+}
+
+enum class FilterPreset(val label: String) {
+    NONE("Original"),
+    VIVID("Vivid"),
+    WARM("Warm"),
+    COOL("Cool"),
+    MONO("Mono"),
+    VINTAGE("Vintage")
+}
+
+enum class EffectPreset(val label: String) {
+    NONE("None"),
+    BLUR("Blur"),
+    SHARPEN("Sharpen"),
+    VIGNETTE("Vignette"),
+    GRAIN("Film Grain")
+}
+
+/** Basic color adjustments. brightness -1..1 (0 = none), contrast 0..2 (1 = none), saturation 0..2 (1 = none). */
+data class Adjustments(
+    val brightness: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f
+) {
+    val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f
+}
+
+/** A clip on the main video track (a video, or a still image shown for [durationMs]). */
+data class VideoClip(
+    val id: String = newId(),
+    val uri: String,
+    val name: String,
+    val isImage: Boolean,
+    val sourceDurationMs: Long,
+    val trimStartMs: Long,
+    val trimEndMs: Long,
+    val speed: Float = 1f
+) {
+    /** Length of the trimmed source section, before speed is applied. */
+    val sourceSpanMs: Long get() = trimEndMs - trimStartMs
+
+    /** Length on the timeline, after speed is applied. */
+    val durationMs: Long get() = (sourceSpanMs / speed).toLong()
+}
+
+/** A clip on the audio track. [startMs] is where it begins on the project timeline. */
+data class AudioClip(
+    val id: String = newId(),
+    val uri: String,
+    val name: String,
+    val startMs: Long,
+    val sourceDurationMs: Long,
+    val trimStartMs: Long,
+    val trimEndMs: Long
+) {
+    val durationMs: Long get() = trimEndMs - trimStartMs
+    val endMs: Long get() = startMs + durationMs
+}
+
+enum class OverlayKind { TEXT, STICKER, MEDIA }
+
+/**
+ * An item on the overlay track: text, an emoji sticker, or a picture-in-picture media overlay.
+ * [posX]/[posY] are the center of the item as fractions of the canvas (0..1).
+ */
+data class OverlayClip(
+    val id: String = newId(),
+    val kind: OverlayKind,
+    val label: String,
+    val uri: String? = null,
+    val startMs: Long,
+    val durationMs: Long,
+    val posX: Float = 0.5f,
+    val posY: Float = 0.5f
+) {
+    val endMs: Long get() = startMs + durationMs
+}
+
+data class Project(
+    val id: String = newId(),
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val aspect: AspectRatio = AspectRatio.LANDSCAPE,
+    val resolution: ExportResolution = ExportResolution.P1080,
+    val videoClips: List<VideoClip> = emptyList(),
+    val audioClips: List<AudioClip> = emptyList(),
+    val overlays: List<OverlayClip> = emptyList(),
+    val filter: FilterPreset = FilterPreset.NONE,
+    val effect: EffectPreset = EffectPreset.NONE,
+    val adjustments: Adjustments = Adjustments(),
+    val aiEnhance: Boolean = false,
+    val aiDenoise: Boolean = false
+) {
+    /** Length of the main video track. */
+    val videoDurationMs: Long get() = videoClips.sumOf { it.durationMs }
+
+    /** Length of the whole timeline (longest of all tracks). */
+    val totalDurationMs: Long
+        get() = maxOf(
+            videoDurationMs,
+            audioClips.maxOfOrNull { it.endMs } ?: 0L,
+            overlays.maxOfOrNull { it.endMs } ?: 0L
+        )
+
+    val thumbnailUri: String? get() = videoClips.firstOrNull()?.uri
+}
+
+/** mm:ss (or h:mm:ss for long projects). */
+fun formatTime(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
