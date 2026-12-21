@@ -90,11 +90,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                         else PickedMedia(uri.toString(), info.name, info.isImage, info.durationMs)
                     }
                 }
-                if (picked.size < needed) {
-                    message = "This template needs $needed photos or videos. You picked ${picked.size}."
+                if (picked.isEmpty()) {
+                    message = "Couldn't read the selected files"
                     return@launch
                 }
-                val project = template.instantiate(picked.take(needed))
+                val fill = List(needed) { picked[it % picked.size] }
+                if (picked.size < needed) {
+                    message = "Template needs $needed clips; reused your ${picked.size} to fill it."
+                }
+                val project = template.instantiate(fill)
                 withContext(Dispatchers.IO) { repo.upsert(project) }
                 runCatching { ServiceLocator.templates.recordUse(template.id) }
                 onCreated(project.id)

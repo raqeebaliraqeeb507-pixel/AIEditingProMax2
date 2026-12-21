@@ -69,13 +69,12 @@ internal fun accentFor(t: Template): Pair<Color, Color> = when (t.filter) {
     FilterPreset.NONE -> PALETTE[Math.floorMod(t.id.hashCode(), PALETTE.size)]
 }
 
-private fun Template.meta(): String = "${slots.size} clips · ${formatTime(durationMs)}"
+internal fun Template.meta(): String = "${slots.size} clips · ${formatTime(durationMs)}"
 
 /** Template Flex: browse creator templates and start a project from one with a single tap. */
 @Composable
-fun TemplatesScreen(onUse: (Template) -> Unit) {
+fun TemplatesScreen(onOpen: (Template) -> Unit) {
     val vm: TemplatesViewModel = viewModel()
-    var detail by remember { mutableStateOf<Template?>(null) }
     val chips = listOf<String?>(null) + TemplateTags.ALL + TemplateTags.MINE
 
     Column(Modifier.fillMaxSize()) {
@@ -84,7 +83,7 @@ fun TemplatesScreen(onUse: (Template) -> Unit) {
             modifier = Modifier.padding(start = 20.dp, top = 16.dp)
         )
         Text(
-            "Pick a template, choose your clips, and it builds the edit for you.",
+            "Tap a template to preview it, then pick your clips.",
             color = EditorColors.TextSecondary, fontSize = 12.sp,
             modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 8.dp)
         )
@@ -122,18 +121,15 @@ fun TemplatesScreen(onUse: (Template) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(list, key = { it.id }) { t ->
-                TemplateCard(t, onOpen = { detail = t }, onUse = { onUse(t) })
+                TemplateCard(t, onOpen = { onOpen(t) })
             }
         }
     }
 
-    detail?.let { t ->
-        TemplateDetailDialog(t, onDismiss = { detail = null }, onUse = { detail = null; onUse(t) })
-    }
 }
 
 @Composable
-private fun TemplateCard(t: Template, onOpen: () -> Unit, onUse: () -> Unit) {
+private fun TemplateCard(t: Template, onOpen: () -> Unit) {
     val (from, to) = accentFor(t)
     Box(
         Modifier
@@ -180,68 +176,6 @@ private fun TemplateCard(t: Template, onOpen: () -> Unit, onUse: () -> Unit) {
                     Text("${formatCount(t.uses)} uses", color = Color(0xCCFFFFFF), fontSize = 10.sp)
                 }
             }
-            Button(
-                onClick = onUse,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(38.dp),
-                contentPadding = PaddingValues(0.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
-            ) { Text("Use Template", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
         }
     }
-}
-
-@Composable
-private fun TemplateDetailDialog(t: Template, onDismiss: () -> Unit, onUse: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = EditorColors.SurfaceHigh,
-        title = { Text(t.title, color = Color.White) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CreatorAvatar(t.creatorName, t.creatorAvatarUri, 36.dp)
-                    Column(Modifier.padding(start = 10.dp)) {
-                        Text(t.creatorName, color = Color.White, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "@${t.creatorUsername} · ${formatCount(t.creatorFollowers)} followers",
-                            color = EditorColors.TextSecondary, fontSize = 12.sp
-                        )
-                    }
-                }
-                Text(
-                    "${t.meta()} · ${t.aspect.label} · ${formatCount(t.uses)} uses",
-                    color = Color.White, fontSize = 13.sp
-                )
-                Text(
-                    "You'll pick ${t.replaceableCount} photo${if (t.replaceableCount == 1) "" else "s"} or video" +
-                        "${if (t.replaceableCount == 1) "" else "s"}. They fill the slots in order.",
-                    color = EditorColors.TextSecondary, fontSize = 12.sp
-                )
-                val look = buildList {
-                    if (t.filter != FilterPreset.NONE) add("${t.filter.label} filter")
-                    if (t.effect.name != "NONE") add("${t.effect.label} effect")
-                    if (t.aiEnhance) add("AI enhance")
-                    if (t.beatMarkersMs.isNotEmpty()) add("${t.beatMarkersMs.size} beat markers")
-                    if (t.overlays.isNotEmpty()) add("${t.overlays.size} text/sticker layers")
-                    if (t.slots.any { it.speed != 1f }) add("speed ramps")
-                }
-                if (look.isNotEmpty()) Text("Includes: ${look.joinToString(", ")}", color = EditorColors.TextSecondary, fontSize = 12.sp)
-                Text("Tags: ${t.tags.joinToString(", ")}", color = EditorColors.TextSecondary, fontSize = 12.sp)
-                if (t.isSample) {
-                    Text(
-                        "Sample template pre-loaded for offline testing.",
-                        color = EditorColors.TextSecondary, fontSize = 11.sp
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onUse,
-                colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
-            ) { Text("Use Template", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = Color.White) } }
-    )
 }

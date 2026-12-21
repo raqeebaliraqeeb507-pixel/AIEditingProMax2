@@ -389,6 +389,15 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
 
     fun togglePlay() = if (isPlaying) pause() else play()
 
+    /** Template flow: restart from 0 and play so the finished edit is visible immediately. */
+    fun playTemplatePreview() {
+        if (project.videoClips.isEmpty()) return
+        pause()
+        syncPlaylist()
+        seekTo(0)
+        play()
+    }
+
     // =====================================================================================
     //  Selection
     // =====================================================================================

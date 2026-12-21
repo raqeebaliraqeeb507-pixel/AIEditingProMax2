@@ -116,6 +116,7 @@ fun HomeRoot(
     val vm: HomeViewModel = viewModel()
     val snackbar = remember { SnackbarHostState() }
     var pending by remember { mutableStateOf<PendingCreate?>(null) }
+    var previewing by remember { mutableStateOf<Template?>(null) }
     var labTool by rememberSaveable { mutableIntStateOf(LabTool.STEERING.ordinal) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -123,7 +124,7 @@ fun HomeRoot(
         pending = null
         if (p != null && uris.isNotEmpty()) {
             if (p.template != null) {
-                vm.createFromTemplate(p.template, uris) { id -> onOpenEditor(id, null) }
+                vm.createFromTemplate(p.template, uris) { id -> onOpenEditor(id, "PLAY_TEMPLATE") }
             } else {
                 vm.create(uris, p.preset) { id -> onOpenEditor(id, p.action) }
             }
@@ -199,14 +200,21 @@ fun HomeRoot(
                     },
                     onVoice = { pickFor(null, "VOICE") }
                 )
-                TAB_TEMPLATES -> TemplatesScreen(onUse = { pickForTemplate(it) })
+                TAB_TEMPLATES -> TemplatesScreen(onOpen = { previewing = it })
                 TAB_AI_LAB -> AILabScreen(
                     initialTool = LabTool.values()[labTool],
                     onEditVideo = { uri: Uri ->
                         vm.create(listOf(uri), null, "AI video") { id -> onOpenEditor(id, null) }
                     }
                 )
-                TAB_ME -> MeScreen(vm.settings, onUseTemplate = { pickForTemplate(it) })
+                TAB_ME -> MeScreen(vm.settings, onUseTemplate = { previewing = it })
+            }
+            previewing?.let { t ->
+                TemplatePreviewDialog(
+                    t = t,
+                    onClose = { previewing = null },
+                    onUse = { previewing = null; pickForTemplate(t) }
+                )
             }
             if (vm.busy) {
                 Box(

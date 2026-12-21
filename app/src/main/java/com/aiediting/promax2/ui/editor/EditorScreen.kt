@@ -164,6 +164,7 @@ fun EditorScreen(
     var textDialog by remember { mutableStateOf<TextDialogState?>(null) }
     var showPublish by remember { mutableStateOf(false) }
     var startActionDone by rememberSaveable { mutableStateOf(false) }
+    var templateBanner by rememberSaveable { mutableStateOf(initialAction == "PLAY_TEMPLATE") }
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
@@ -204,6 +205,10 @@ fun EditorScreen(
             when (initialAction) {
                 "CAPTIONS" -> vm.autoCaptions()
                 "VOICE" -> startVoice()
+                "PLAY_TEMPLATE" -> {
+                    kotlinx.coroutines.delay(400)
+                    vm.playTemplatePreview()
+                }
             }
         }
     }
@@ -229,6 +234,16 @@ fun EditorScreen(
                         showPublish = true
                     }
                 })
+
+                if (templateBanner) {
+                    TemplateResultBanner(
+                        vm = vm,
+                        onReplay = { vm.playTemplatePreview() },
+                        onFullscreen = { fullscreen = true },
+                        onExport = { vm.pause(); vm.startExport() },
+                        onDismiss = { templateBanner = false }
+                    )
+                }
 
                 Box(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -315,6 +330,43 @@ fun EditorScreen(
                 }
             }
         }
+    }
+}
+
+/** Shown after "Use Template": summarises what the template applied, with Replay / Export. */
+@Composable
+private fun TemplateResultBanner(
+    vm: EditorViewModel,
+    onReplay: () -> Unit,
+    onFullscreen: () -> Unit,
+    onExport: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val p = vm.project
+    val speeds = p.videoClips.filter { !it.isImage && it.speed != 1f }.map { it.speed }.distinct()
+    val text = p.overlays.firstOrNull { it.kind == OverlayKind.TEXT }?.label
+    val applied = buildList {
+        if (speeds.isNotEmpty()) add("Speed ${speeds.joinToString("/") { "${it}x" }}")
+        if (p.filter != com.aiediting.promax2.data.FilterPreset.NONE) add("${p.filter.label} filter")
+        if (text != null) add("Text \"$text\"")
+        if (p.beatMarkersMs.isNotEmpty()) add("${p.beatMarkersMs.size} beats")
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+            .background(EditorColors.SurfaceHigh, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Template applied · ${p.name}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (applied.isNotEmpty()) {
+                Text(applied.joinToString(" · "), color = EditorColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
+            }
+        }
+        TextButton(onClick = onReplay) { Text("Replay", color = EditorColors.Cyan, fontSize = 12.sp) }
+        TextButton(onClick = onFullscreen) { Text("Full", color = Color.White, fontSize = 12.sp) }
+        TextButton(onClick = onExport) { Text("Export", color = EditorColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Dismiss", tint = EditorColors.TextSecondary) }
     }
 }
 
