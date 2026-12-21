@@ -38,6 +38,29 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.sp
+import com.aiediting.promax2.data.EffectPreset
+import com.aiediting.promax2.util.PreviewFx
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.aiediting.promax2.data.OverlayClip
@@ -50,15 +73,20 @@ import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 private val NoPaint = Any()
 
 /**
- * The 16:9 / 9:16 canvas. Shows the ExoPlayer video (with the live filter + adjustments),
- * or the photo for image clips, and draws draggable text / sticker / media overlays on top.
- * Sizes match the export renderer, so what you see is what FFmpeg produces.
+ * The 16:9 / 9:16 canvas. Shows the ExoPlayer video (with the live filter, adjustments, effect and
+ * AI-enhance look), or the photo for image clips, and draws draggable text / sticker / media overlays.
+ * Also hosts the AI-enhance scan animation, the Before/After label and the tool-feedback toast.
  */
 @Composable
 fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
     val project = vm.project
-    val matrix = remember(project.filter, project.adjustments) {
-        ColorLook.previewMatrix(project.filter, project.adjustments)
+    val enhanceOn = project.aiEnhance && !vm.showBefore
+    val denoiseOn = project.aiDenoise && !vm.showBefore
+    val matrix = remember(project.filter, project.adjustments, enhanceOn, denoiseOn) {
+        ColorLook.previewMatrix(project.filter, project.adjustments, enhanceOn, denoiseOn)
+    }
+    val fx = remember(project.effect, enhanceOn, denoiseOn) {
+        PreviewFx.build(project.effect, enhanceOn, denoiseOn)
     }
     // Derived so the canvas only recomposes when the clip actually changes, not on every playhead tick.
     val clip by remember { derivedStateOf { vm.currentVideoClip } }
@@ -77,40 +105,52 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
         val canvasH = constraints.maxHeight.toFloat()
 
         val current = clip
-        if (current == null) {
-            Text(
-                "Tap + to add video or photos",
-                color = EditorColors.TextSecondary,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        } else if (current.isImage) {
-            AsyncImage(
-                model = current.uri,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).also { vm.player.setVideoTextureView(it) }
-                },
-                update = { tv ->
-                    // Only touch the layer when the look really changed.
-                    val marker: Any = paint ?: NoPaint
-                    if (tv.tag !== marker) {
-                        tv.tag = marker
-                        if (paint == null) tv.setLayerType(View.LAYER_TYPE_NONE, null)
-                        else tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-                    }
-                },
-                onRelease = { tv -> vm.player.clearVideoTextureView(tv) },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .aspectRatio(vm.videoAspect)
+        Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx }) {
+            if (current == null) {
+                Text(
+                    "Tap + to add video or photos",
+                    color = EditorColors.TextSecondary,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else if (current.isImage) {
+                AsyncImage(
+                    model = current.uri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).also { vm.player.setVideoTextureView(it) }
+                    },
+                    update = { tv ->
+                        // Only touch the layer when the look really changed.
+                        val marker: Any = paint ?: NoPaint
+                        if (tv.tag !== marker) {
+                            tv.tag = marker
+                            if (paint == null) tv.setLayerType(View.LAYER_TYPE_NONE, null)
+                            else tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                        }
+                    },
+                    onRelease = { tv -> vm.player.clearVideoTextureView(tv) },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .aspectRatio(vm.videoAspect)
+                )
+            }
+        }
+
+        // Effects that are drawn on top of the picture.
+        if (project.effect == EffectPreset.VIGNETTE) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))
+                )
             )
         }
+        if (project.effect == EffectPreset.GRAIN) GrainOverlay()
 
         val visibleOverlays by remember {
             derivedStateOf {
@@ -119,6 +159,112 @@ fun PreviewCanvas(vm: EditorViewModel, modifier: Modifier = Modifier) {
             }
         }
         visibleOverlays.forEach { o -> key(o.id) { OverlayView(vm, o, canvasW, canvasH) } }
+
+        // Live status badges.
+        val speed = current?.takeIf { !it.isImage }?.speed ?: 1f
+        if (speed != 1f) CanvasBadge("⏱ ${speed}x", Modifier.align(Alignment.TopEnd))
+        if (project.aiEnhance && vm.enhanceStage == EnhanceStage.Done) {
+            CanvasBadge(
+                if (vm.showBefore) "BEFORE" else "AFTER · HD ENHANCED",
+                Modifier.align(Alignment.TopStart),
+                if (vm.showBefore) Color(0xCC444444) else Color(0xCC138A87)
+            )
+        } else if (project.aiEnhance) {
+            CanvasBadge("✨ HD", Modifier.align(Alignment.TopStart), Color(0xCC138A87))
+        }
+
+        vm.toolFx?.let { f -> key(f.id) { ToolFxToast(f.label) } }
+        if (vm.enhanceStage == EnhanceStage.Scanning) EnhanceScanOverlay(vm.enhanceProgress)
+    }
+}
+
+@Composable
+private fun CanvasBadge(text: String, modifier: Modifier, bg: Color = Color(0xAA000000)) {
+    Text(
+        text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+        modifier = modifier.padding(8.dp).background(bg, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    )
+}
+
+@Composable
+private fun GrainOverlay() {
+    var seed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(90)
+            seed++
+        }
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val rnd = Random(seed)
+        repeat(260) {
+            drawCircle(
+                Color.White.copy(alpha = 0.22f), radius = 1.6f,
+                center = Offset(rnd.nextFloat() * size.width, rnd.nextFloat() * size.height)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ToolFxToast(label: String) {
+    val p = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(600)) }
+    Column(
+        Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+            .background(Color(0xCC000000), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            if (p.value < 1f) "$label…" else "✓ $label",
+            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+        )
+        LinearProgressIndicator(
+            progress = { p.value }, color = EditorColors.Cyan, trackColor = EditorColors.SurfaceHighest,
+            modifier = Modifier.width(96.dp).padding(top = 4.dp)
+        )
+    }
+}
+
+/** Glowing scan line + circular progress + status text shown while AI Enhance is processing. */
+@Composable
+private fun EnhanceScanOverlay(progress: Float) {
+    val t = rememberInfiniteTransition(label = "scan")
+    val sweep by t.animateFloat(
+        0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "sweep"
+    )
+    val status = when {
+        progress < 0.34f -> "Analysing clarity…"
+        progress < 0.70f -> "Enhancing clarity, sharpness & lighting..."
+        else -> "Rendering HD detail…"
+    }
+    Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
+        Canvas(Modifier.fillMaxSize()) {
+            val y = size.height * sweep
+            drawRect(
+                Brush.verticalGradient(
+                    listOf(Color.Transparent, EditorColors.Cyan.copy(alpha = 0.45f), Color.Transparent),
+                    startY = y - 90f, endY = y + 90f
+                )
+            )
+            drawLine(EditorColors.Cyan, Offset(0f, y), Offset(size.width, y), strokeWidth = 4f)
+        }
+        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { progress }, color = EditorColors.Cyan,
+                    trackColor = EditorColors.SurfaceHighest, strokeWidth = 4.dp,
+                    modifier = Modifier.size(72.dp)
+                )
+                Text("${(progress * 100).toInt()}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            Text(
+                status, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp)
+            )
+        }
     }
 }
 

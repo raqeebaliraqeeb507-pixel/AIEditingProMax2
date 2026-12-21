@@ -25,7 +25,8 @@ import kotlin.coroutines.cancellation.CancellationException
 
 enum class LabTool(val title: String, val subtitle: String) {
     STEERING("Steering Wheel", "Viral spin transition with motion blur"),
-    PHOTO_TO_VIDEO("Photo to Video", "Animate a photo with an AI video model")
+    PHOTO_TO_VIDEO("Photo to Video", "Animate a photo with an AI video model"),
+    ENHANCE("AI Enhance Video", "Scan, sharpen & brighten with Before / After")
 }
 
 class AILabViewModel(app: Application) : AndroidViewModel(app) {
@@ -50,6 +51,9 @@ class AILabViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Photo to Video options ----------------------------------------------------------
     var singlePhoto by mutableStateOf<Uri?>(null)
     var singlePrompt by mutableStateOf("")
+
+    // ---- AI Enhance options ---------------------------------------------------------------
+    var enhanceMedia by mutableStateOf<Uri?>(null)
 
     // ---- Job state -----------------------------------------------------------------------
     var running by mutableStateOf(false)

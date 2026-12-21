@@ -62,7 +62,7 @@ import com.aiediting.promax2.ui.theme.EditorColors
 import kotlin.math.roundToInt
 
 @Composable
-fun AILabScreen(initialTool: LabTool, onEditVideo: (Uri) -> Unit) {
+fun AILabScreen(initialTool: LabTool, onEditVideo: (Uri) -> Unit, onEnhance: (Uri) -> Unit = {}) {
     val vm: AILabViewModel = viewModel()
     var toolIndex by rememberSaveable(initialTool) { mutableIntStateOf(initialTool.ordinal) }
     val tool = LabTool.values()[toolIndex]
@@ -98,6 +98,7 @@ fun AILabScreen(initialTool: LabTool, onEditVideo: (Uri) -> Unit) {
         when (tool) {
             LabTool.STEERING -> SteeringPanel(vm)
             LabTool.PHOTO_TO_VIDEO -> PhotoToVideoPanel(vm)
+            LabTool.ENHANCE -> EnhancePanel(vm, onEnhance)
         }
 
         JobStatus(vm, onEditVideo)
@@ -206,6 +207,41 @@ private fun PhotoToVideoPanel(vm: AILabViewModel) {
         Text("Add your API key in Me > AI Settings to enable this.", color = EditorColors.Danger, fontSize = 12.sp)
     }
     GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
+}
+
+// ---------------------------------------------------------------------------------------------
+//  AI Enhance Video
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun EnhancePanel(vm: AILabViewModel, onEnhance: (Uri) -> Unit) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.enhanceMedia = uri
+    }
+    Text(
+        "Pick a video or photo. The editor opens with a live scan, then applies sharpness, contrast, " +
+            "brightness and HD clarity, with a Before / After toggle and one-tap save.",
+        color = EditorColors.TextSecondary, fontSize = 12.sp
+    )
+    PhotoSlot(
+        "Video or photo", vm.enhanceMedia, Modifier.width(180.dp),
+        onPick = { picker.launch(arrayOf("video/*", "image/*")) },
+        onClear = { vm.enhanceMedia = null }
+    )
+    Button(
+        onClick = {
+            val uri = vm.enhanceMedia
+            if (uri == null) picker.launch(arrayOf("video/*", "image/*")) else onEnhance(uri)
+        },
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
+    ) {
+        Text(
+            if (vm.enhanceMedia == null) "Choose video or photo" else "AI Enhance Video",
+            fontWeight = FontWeight.Bold, fontSize = 16.sp
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

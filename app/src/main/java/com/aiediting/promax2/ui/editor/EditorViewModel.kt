@@ -54,6 +54,11 @@ import kotlin.math.min
 
 enum class Track { VIDEO, AUDIO, OVERLAY }
 
+enum class EnhanceStage { Idle, Scanning, Done }
+
+/** A short on-canvas confirmation ("Split applied") shown with a mini progress bar. */
+data class ToolFx(val label: String, val id: Int)
+
 data class Selection(val track: Track, val id: String)
 
 sealed interface ExportUi {
@@ -92,6 +97,20 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         private set
     var exportState by mutableStateOf<ExportUi>(ExportUi.Idle)
         private set
+
+    // ---- AI Enhance + on-canvas tool feedback ---------------------------------------------
+    var enhanceStage by mutableStateOf(EnhanceStage.Idle)
+        private set
+    var enhanceProgress by mutableFloatStateOf(0f)
+        private set
+    /** True while the user compares against the un-enhanced original. */
+    var showBefore by mutableStateOf(false)
+        private set
+    var toolFx by mutableStateOf<ToolFx?>(null)
+        private set
+    private var fxSeq = 0
+    private var fxJob: Job? = null
+    private var enhanceJob: Job? = null
 
     /** The signed-in creator profile (null when none). */
     var creator by mutableStateOf<CreatorProfile?>(null)
@@ -496,7 +515,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         const val MIN_MS = 250L
     }
 
-    fun split() {
+    fun split() = tracked("Split applied") { doSplit() }
+
+    private fun doSplit() {
         val ph = playheadMs
         val sel = selection
         when (sel?.track ?: Track.VIDEO) {
@@ -538,7 +559,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         }
     }
 
-    fun delete() {
+    fun delete() = tracked("Deleted") { doDelete() }
+
+    private fun doDelete() {
         val sel = selection ?: return say("Tap a clip on the timeline to select it")
         change { p ->
             when (sel.track) {
@@ -551,7 +574,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         seekTo(playheadMs)
     }
 
-    fun duplicate() {
+    fun duplicate() = tracked("Duplicated") { doDuplicate() }
+
+    private fun doDuplicate() {
         val sel = selection ?: return say("Tap a clip on the timeline to select it")
         when (sel.track) {
             Track.VIDEO -> {
@@ -577,7 +602,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     }
 
     /** Removes everything before (left=true) or after (left=false) the playhead on the clip under it. */
-    fun trimAtPlayhead(left: Boolean) {
+    fun trimAtPlayhead(left: Boolean) = tracked("Trimmed") { doTrimAtPlayhead(left) }
+
+    private fun doTrimAtPlayhead(left: Boolean) {
         val (idx, clip) = clipAt(playheadMs) ?: return say("Add a clip first")
         val local = playheadMs - offsetOf(idx)
         if (local < MIN_MS || clip.durationMs - local < MIN_MS) return say("Move the playhead inside the clip")
@@ -588,7 +615,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         if (left) seekTo(offsetOf(idx)) else seekTo(playheadMs)
     }
 
-    fun setSpeed(speed: Float) {
+    fun setSpeed(speed: Float) = tracked("Speed ${speed}x") { doSetSpeed(speed) }
+
+    private fun doSetSpeed(speed: Float) {
         val target = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
         if (target.isImage) return say("Speed applies to video clips, not photos")
         change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == target.id) it.copy(speed = speed) else it }) }
@@ -666,7 +695,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         return OverlayClip(kind = kind, label = label, uri = uri, startMs = start, durationMs = dur, posX = x, posY = y)
     }
 
-    fun addText(text: String) {
+    fun addText(text: String) = tracked("Text added") { doAddText(text) }
+
+    private fun doAddText(text: String) {
         if (text.isBlank()) return
         if (project.videoClips.isEmpty()) return say("Add a video first")
         val o = newOverlay(OverlayKind.TEXT, text.trim(), 3000L)
@@ -679,7 +710,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         change { p -> p.copy(overlays = p.overlays.map { if (it.id == id) it.copy(label = text.trim()) else it }) }
     }
 
-    fun addSticker(emoji: String) {
+    fun addSticker(emoji: String) = tracked("Sticker added") { doAddSticker(emoji) }
+
+    private fun doAddSticker(emoji: String) {
         if (project.videoClips.isEmpty()) return say("Add a video first")
         val o = newOverlay(OverlayKind.STICKER, emoji, 3000L)
         change { it.copy(overlays = it.overlays + o) }
@@ -701,16 +734,88 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     //  Look / project settings
     // =====================================================================================
 
-    fun setFilter(f: FilterPreset) = change { it.copy(filter = f) }
-    fun setEffect(e: EffectPreset) = change { it.copy(effect = e) }
+    fun announce(label: String) {
+        fxJob?.cancel()
+        val id = ++fxSeq
+        toolFx = ToolFx(label, id)
+        fxJob = viewModelScope.launch {
+            delay(1600)
+            if (toolFx?.id == id) toolFx = null
+        }
+    }
+
+    private inline fun tracked(label: String, block: () -> Unit) {
+        val before = project
+        block()
+        if (project !== before) announce(label)
+    }
+
+    fun setFilter(f: FilterPreset) {
+        change { it.copy(filter = f) }
+        announce("Filter: ${f.label}")
+    }
+
+    fun setEffect(e: EffectPreset) {
+        change { it.copy(effect = e) }
+        announce(if (e == EffectPreset.NONE) "Effect removed" else "Effect: ${e.label}")
+    }
+
+    /** Scans the picture (~1.5 s, with a visible scan animation), then applies the HD enhancement. */
+    fun runAiEnhance() {
+        if (project.videoClips.isEmpty()) return say("Add a video or photo first")
+        if (enhanceStage == EnhanceStage.Scanning) return
+        pause()
+        showBefore = false
+        enhanceJob?.cancel()
+        enhanceJob = viewModelScope.launch {
+            enhanceStage = EnhanceStage.Scanning
+            enhanceProgress = 0f
+            val steps = 50
+            for (i in 1..steps) {
+                delay(30)
+                enhanceProgress = i / steps.toFloat()
+            }
+            change { it.copy(aiEnhance = true, aiDenoise = true) }
+            enhanceStage = EnhanceStage.Done
+            announce("AI Enhance applied")
+            if (project.videoClips.any { !it.isImage }) {
+                seekTo(0)
+                play()
+            }
+        }
+    }
+
+    fun disableEnhance() {
+        enhanceJob?.cancel()
+        change { it.copy(aiEnhance = false, aiDenoise = false) }
+        enhanceStage = EnhanceStage.Idle
+        enhanceProgress = 0f
+        showBefore = false
+        announce("AI Enhance removed")
+    }
+
+    fun setShowBefore(before: Boolean) {
+        showBefore = before
+    }
+
+    /** Keep the enhancement and hide the compare bar. */
+    fun acceptEnhance() {
+        showBefore = false
+        enhanceStage = EnhanceStage.Idle
+    }
     fun setAdjustments(a: Adjustments) = change("adjust") { it.copy(adjustments = a) }
-    fun setAiEnhance(on: Boolean) = change { it.copy(aiEnhance = on) }
-    fun setAiDenoise(on: Boolean) = change { it.copy(aiDenoise = on) }
+    fun setAiEnhance(on: Boolean) = if (on) runAiEnhance() else disableEnhance()
+    fun setAiDenoise(on: Boolean) {
+        change { it.copy(aiDenoise = on) }
+        announce(if (on) "Denoise on" else "Denoise off")
+    }
     fun setResolution(r: ExportResolution) = change { it.copy(resolution = r) }
     fun setAspect(a: AspectRatio) = change { it.copy(aspect = a) }
-    fun toggleAspect() = setAspect(
-        if (project.aspect == AspectRatio.LANDSCAPE) AspectRatio.PORTRAIT else AspectRatio.LANDSCAPE
-    )
+    fun toggleAspect() {
+        val next = if (project.aspect == AspectRatio.LANDSCAPE) AspectRatio.PORTRAIT else AspectRatio.LANDSCAPE
+        setAspect(next)
+        announce("Canvas ${next.label}")
+    }
 
     // =====================================================================================
     //  AI: auto captions and voice commands
@@ -797,7 +902,9 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     // =====================================================================================
 
     /** Adds a marker at the playhead, or removes the one that is already there. */
-    fun toggleBeatAtPlayhead() {
+    fun toggleBeatAtPlayhead() = tracked("Beat marker toggled") { doToggleBeatAtPlayhead() }
+
+    private fun doToggleBeatAtPlayhead() {
         if (project.videoClips.isEmpty()) return say("Add a clip first")
         val ph = playheadMs
         val near = project.beatMarkersMs.firstOrNull { abs(it - ph) <= 150 }
@@ -806,7 +913,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         }
     }
 
-    fun clearBeats() = change { it.copy(beatMarkersMs = emptyList()) }
+    fun clearBeats() = tracked("Beats cleared") { change { it.copy(beatMarkersMs = emptyList()) } }
 
     fun seekBeat(next: Boolean) {
         val ph = playheadMs

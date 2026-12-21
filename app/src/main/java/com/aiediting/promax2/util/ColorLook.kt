@@ -16,8 +16,10 @@ object ColorLook {
     private fun f(v: Float): String = String.format(Locale.US, "%.3f", v)
 
     /** Live-preview matrix. Returns null when nothing needs to be applied. */
-    fun previewMatrix(filter: FilterPreset, adj: Adjustments): ColorMatrix? {
-        if (filter == FilterPreset.NONE && adj.isNeutral) return null
+    fun previewMatrix(
+        filter: FilterPreset, adj: Adjustments, enhance: Boolean = false, denoise: Boolean = false
+    ): ColorMatrix? {
+        if (filter == FilterPreset.NONE && adj.isNeutral && !enhance && !denoise) return null
         val m = ColorMatrix()
 
         when (filter) {
@@ -45,6 +47,12 @@ object ColorLook {
             m.postConcat(ColorMatrix().apply { setSaturation(adj.saturation) })
             m.postConcat(contrastBrightness(adj.contrast, adj.brightness))
         }
+        if (enhance) {
+            // AI Enhance: richer colour, punchier contrast, lifted shadows (+ sharpen shader in the preview).
+            m.postConcat(ColorMatrix().apply { setSaturation(1.15f) })
+            m.postConcat(contrastBrightness(1.18f, 0.04f))
+        }
+        if (denoise && !enhance) m.postConcat(contrastBrightness(1.03f, 0.01f))
         return m
     }
 
@@ -94,7 +102,10 @@ object ColorLook {
             EffectPreset.GRAIN -> out += "noise=alls=14:allf=t"
         }
 
-        if (enhance) out += "unsharp=3:3:0.8:3:3:0.0"
+        if (enhance) {
+            out += "eq=contrast=1.18:brightness=0.04:saturation=1.15"
+            out += "unsharp=5:5:1.2:5:5:0.0"
+        }
         return out
     }
 }

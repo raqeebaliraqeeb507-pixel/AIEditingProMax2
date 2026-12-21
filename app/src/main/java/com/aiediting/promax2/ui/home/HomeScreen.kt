@@ -192,10 +192,9 @@ fun HomeRoot(
                         pickFor(
                             ProjectPreset(
                                 title = "AI Enhancer", description = "",
-                                resolution = com.aiediting.promax2.data.ExportResolution.K4,
-                                enhance = true, denoise = true
+                                resolution = com.aiediting.promax2.data.ExportResolution.K4
                             ),
-                            null
+                            "ENHANCE"
                         )
                     },
                     onVoice = { pickFor(null, "VOICE") }
@@ -205,6 +204,16 @@ fun HomeRoot(
                     initialTool = LabTool.values()[labTool],
                     onEditVideo = { uri: Uri ->
                         vm.create(listOf(uri), null, "AI video") { id -> onOpenEditor(id, null) }
+                    },
+                    onEnhance = { uri: Uri ->
+                        vm.create(
+                            listOf(uri),
+                            ProjectPreset(
+                                title = "AI Enhance", description = "",
+                                resolution = com.aiediting.promax2.data.ExportResolution.K4
+                            ),
+                            "AI Enhance"
+                        ) { id -> onOpenEditor(id, "ENHANCE") }
                     }
                 )
                 TAB_ME -> MeScreen(vm.settings, onUseTemplate = { previewing = it })

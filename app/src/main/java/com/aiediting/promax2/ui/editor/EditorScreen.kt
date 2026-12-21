@@ -205,6 +205,10 @@ fun EditorScreen(
             when (initialAction) {
                 "CAPTIONS" -> vm.autoCaptions()
                 "VOICE" -> startVoice()
+                "ENHANCE" -> {
+                    kotlinx.coroutines.delay(500)
+                    vm.runAiEnhance()
+                }
                 "PLAY_TEMPLATE" -> {
                     kotlinx.coroutines.delay(400)
                     vm.playTemplatePreview()
@@ -242,6 +246,14 @@ fun EditorScreen(
                         onFullscreen = { fullscreen = true },
                         onExport = { vm.pause(); vm.startExport() },
                         onDismiss = { templateBanner = false }
+                    )
+                }
+
+                if (vm.enhanceStage == EnhanceStage.Done && vm.project.aiEnhance) {
+                    EnhanceResultBar(
+                        vm = vm,
+                        onExport = { vm.pause(); vm.startExport() },
+                        onKeep = { vm.acceptEnhance() }
                     )
                 }
 
@@ -330,6 +342,35 @@ fun EditorScreen(
                 }
             }
         }
+    }
+}
+
+/** After AI Enhance: Before / After toggle plus direct export. */
+@Composable
+private fun EnhanceResultBar(vm: EditorViewModel, onExport: () -> Unit, onKeep: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+            .background(EditorColors.SurfaceHigh, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("✨ AI Enhance", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        FilterChip(
+            selected = vm.showBefore, onClick = { vm.setShowBefore(true) },
+            label = { Text("Before", fontSize = 12.sp) }, colors = chipColors()
+        )
+        FilterChip(
+            selected = !vm.showBefore, onClick = { vm.setShowBefore(false) },
+            label = { Text("After", fontSize = 12.sp) }, colors = chipColors()
+        )
+        Button(
+            onClick = onExport,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
+        ) { Text("Save", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+        TextButton(onClick = onKeep) { Text("Keep", color = Color.White, fontSize = 12.sp) }
     }
 }
 
@@ -678,7 +719,7 @@ private fun EffectsPanel(vm: EditorViewModel) {
             }
         }
         Text(
-            "Effects are applied when you export.",
+            "Effects preview live on the canvas and are rendered into the export.",
             color = EditorColors.TextSecondary, fontSize = 11.sp,
             modifier = Modifier.padding(start = 14.dp, top = 6.dp)
         )
@@ -727,7 +768,7 @@ private fun AiPanel(vm: EditorViewModel, onVoice: () -> Unit, onOpenAiLab: () ->
     ToolRow {
         item {
             ToolButton(Icons.Filled.AutoFixHigh, "AI Enhance", active = vm.project.aiEnhance) {
-                vm.setAiEnhance(!vm.project.aiEnhance)
+                if (vm.project.aiEnhance) vm.disableEnhance() else vm.runAiEnhance()
             }
         }
         item {
