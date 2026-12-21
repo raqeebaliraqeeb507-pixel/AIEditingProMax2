@@ -3,6 +3,21 @@ package com.aiediting.promax2.ui.ailab
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.VideoView
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -155,10 +170,9 @@ private fun SteeringPanel(vm: AILabViewModel) {
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Animate photos with AI first", color = Color.White, fontSize = 14.sp)
+            Text("Prompt-driven motion on the photo", color = Color.White, fontSize = 14.sp)
             Text(
-                if (vm.aiKeyMissing) "Needs an API key in Me > AI Settings. Each photo is turned into a short AI video clip before the transition."
-                else "Each photo is turned into a short AI video clip before the transition.",
+                "Free and on-device. Rain, snow, sparks, zoom, shake, neon… are added to the photo before it spins.",
                 color = EditorColors.TextSecondary, fontSize = 11.sp
             )
         }
@@ -171,9 +185,10 @@ private fun SteeringPanel(vm: AILabViewModel) {
         OutlinedTextField(
             value = vm.aiPrompt, onValueChange = { vm.aiPrompt = it },
             label = { Text("Motion prompt (optional)") },
-            placeholder = { Text("slow cinematic push-in, hair moving in the wind") },
+            placeholder = { Text("rain, slow zoom in, neon glow") },
             modifier = Modifier.fillMaxWidth()
         )
+        PromptChips { vm.aiPrompt = (vm.aiPrompt + " " + it).trim() }
     }
 
     GenerateButton(vm, "Generate transition") { vm.generateSteering() }
@@ -189,7 +204,7 @@ private fun PhotoToVideoPanel(vm: AILabViewModel) {
         if (uri != null) vm.singlePhoto = uri
     }
     Text(
-        "Turns one photo into a short AI-animated video using the image-to-video model configured in Me > AI Settings.",
+        "Turns one photo into a 5-second video, free and fully on your phone. Describe the motion and every effect you mention is combined: steering turn, rain, snow, fire sparks, zoom in/out, camera walk/pan, shake, slow-mo, cinematic glow, neon, sad/dark mood.",
         color = EditorColors.TextSecondary, fontSize = 12.sp
     )
     PhotoSlot(
@@ -200,12 +215,10 @@ private fun PhotoToVideoPanel(vm: AILabViewModel) {
     OutlinedTextField(
         value = vm.singlePrompt, onValueChange = { vm.singlePrompt = it },
         label = { Text("Describe the motion") },
-        placeholder = { Text("the camera slowly pushes in, clouds drift across the sky") },
+        placeholder = { Text("rain, slow zoom out, cinematic glow, sad dark mood") },
         modifier = Modifier.fillMaxWidth()
     )
-    if (vm.aiKeyMissing) {
-        Text("Add your API key in Me > AI Settings to enable this.", color = EditorColors.Danger, fontSize = 12.sp)
-    }
+    PromptChips { vm.singlePrompt = (vm.singlePrompt + " " + it).trim() }
     GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
 }
 
@@ -334,30 +347,85 @@ private fun GenerateButton(vm: AILabViewModel, text: String, onClick: () -> Unit
 }
 
 @Composable
+private fun PromptChips(onAdd: (String) -> Unit) {
+    val ideas = listOf(
+        "steering turn", "rain", "snow", "fire sparks", "zoom in", "zoom out", "camera walk",
+        "shake", "slow-mo", "cinematic glow", "neon", "sad dark mood"
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(ideas) { idea -> LabChip("+ $idea", false) { onAdd(idea) } }
+    }
+}
+
+/** Live "watch it being made" stage: latest rendered frame, laser scan beam, percentage and step text. */
+@Composable
+private fun GenerationStage(vm: AILabViewModel) {
+    val t = rememberInfiniteTransition(label = "beam")
+    val beam by t.animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Reverse), label = "y"
+    )
+    val pct = (vm.progress.coerceIn(0f, 1f) * 100f).toInt()
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(EditorColors.Surface).padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.fillMaxWidth(if (vm.outputAspect > 1f) 0.9f else 0.6f).aspectRatio(vm.outputAspect)
+                .clip(RoundedCornerShape(14.dp)).background(Color.Black)
+                .border(1.dp, EditorColors.Cyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+        ) {
+            val frame = vm.previewFrame
+            if (frame != null) {
+                Image(bitmap = frame, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                AsyncImage(
+                    model = vm.stageSource, contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                )
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height * beam
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, EditorColors.Cyan.copy(alpha = 0.5f), Color.Transparent),
+                        startY = y - 120f, endY = y + 120f
+                    )
+                )
+                drawLine(Color.White, Offset(0f, y), Offset(size.width, y), strokeWidth = 3f)
+                drawLine(EditorColors.Cyan, Offset(0f, y), Offset(size.width, y), strokeWidth = 8f, alpha = 0.55f)
+            }
+            Text(
+                "$pct%", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.align(Alignment.Center)
+                    .background(Color(0x66000000), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
+        LinearProgressIndicator(
+            progress = { vm.progress.coerceIn(0f, 1f) }, color = EditorColors.Cyan, trackColor = EditorColors.SurfaceHighest,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+        )
+        Text(
+            vm.status, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp)
+        )
+        if (vm.detected.isNotEmpty()) {
+            Text(
+                "Effects: " + vm.detected.joinToString(" · "),
+                color = EditorColors.Cyan, fontSize = 12.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.padding(top = 10.dp)) {
+            Text("Cancel", color = EditorColors.Danger)
+        }
+    }
+}
+
+@Composable
 private fun JobStatus(vm: AILabViewModel, onEditVideo: (Uri) -> Unit) {
     val context = LocalContext.current
 
-    if (vm.running) {
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(EditorColors.Surface).padding(14.dp)
-        ) {
-            Text(vm.status, color = Color.White, fontSize = 13.sp)
-            if (vm.progress < 0f) {
-                LinearProgressIndicator(
-                    color = EditorColors.Cyan, trackColor = EditorColors.SurfaceHighest,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { vm.progress }, color = EditorColors.Cyan, trackColor = EditorColors.SurfaceHighest,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                )
-            }
-            OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.padding(top = 10.dp)) {
-                Text("Cancel", color = EditorColors.Danger)
-            }
-        }
-    }
+    if (vm.running) GenerationStage(vm)
 
     vm.error?.let {
         Text(
@@ -367,18 +435,55 @@ private fun JobStatus(vm: AILabViewModel, onEditVideo: (Uri) -> Unit) {
     }
 
     vm.resultUri?.let { uri ->
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(EditorColors.Surface).padding(14.dp)
-        ) {
-            Text("Your video is ready", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text(vm.status, color = EditorColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-                OutlinedButton(onClick = { open(context, uri, false) }) { Text("Play", color = EditorColors.Cyan) }
-                OutlinedButton(onClick = { open(context, uri, true) }) { Text("Share", color = EditorColors.Cyan) }
-                Button(
-                    onClick = { onEditVideo(uri) },
-                    colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
-                ) { Text("Edit") }
+        if (vm.resultDraft) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(EditorColors.Surface).padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Your video is ready", color = Color.White, fontWeight = FontWeight.SemiBold)
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            setVideoURI(uri)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier.padding(top = 10.dp)
+                        .fillMaxWidth(if (vm.outputAspect > 1f) 0.9f else 0.6f)
+                        .aspectRatio(vm.outputAspect).clip(RoundedCornerShape(12.dp))
+                )
+                Text(vm.status, color = EditorColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                    Button(
+                        onClick = {
+                            vm.exportDraft {
+                                android.widget.Toast.makeText(context, "Saved to Movies/AIEditingProMax2", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
+                    ) { Text("Export Video", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(onClick = { vm.exportDraft { onEditVideo(it) } }) {
+                        Text("Open in Editor", color = EditorColors.Cyan)
+                    }
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(EditorColors.Surface).padding(14.dp)
+            ) {
+                Text("Your video is ready", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(vm.status, color = EditorColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                    OutlinedButton(onClick = { open(context, uri, false) }) { Text("Play", color = EditorColors.Cyan) }
+                    OutlinedButton(onClick = { open(context, uri, true) }) { Text("Share", color = EditorColors.Cyan) }
+                    Button(
+                        onClick = { onEditVideo(uri) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
+                    ) { Text("Edit") }
+                }
             }
         }
     }
