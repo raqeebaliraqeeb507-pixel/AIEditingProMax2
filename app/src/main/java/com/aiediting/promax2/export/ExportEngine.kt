@@ -16,6 +16,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.aiediting.promax2.data.OverlayKind
 import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.util.ColorLook
+import com.aiediting.promax2.util.FxMasks
 import com.aiediting.promax2.util.OverlayRenderer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
@@ -54,7 +55,7 @@ class ExportEngine(context: Context) {
     }
 
     /** Returns the Uri of the finished file in the gallery. [onProgress] is called with 0..1. */
-    suspend fun export(project: Project, onProgress: (Float) -> Unit): Result<Uri> =
+    suspend fun export(project: Project, saveTo: File? = null, onProgress: (Float) -> Unit): Result<Uri> =
         withContext(Dispatchers.IO) {
             runCatching {
                 require(project.videoClips.isNotEmpty()) { "Add at least one clip before exporting." }
@@ -64,7 +65,12 @@ class ExportEngine(context: Context) {
                     val plan = buildPlan(project, work)
                     val outFile = File(work, "out.mp4")
 
-                    var session = runFfmpeg(plan, X264_ARGS, outFile, onProgress)
+                    // Fast path: the phone's hardware H.264 encoder. Falls back to software encoders if it refuses.
+                    var session = runFfmpeg(plan, hwArgs(project), outFile, onProgress)
+                    if (!ReturnCode.isSuccess(session.returnCode) && !ReturnCode.isCancel(session.returnCode)) {
+                        outFile.delete()
+                        session = runFfmpeg(plan, X264_ARGS, outFile, onProgress)
+                    }
                     if (ReturnCode.isCancel(session.returnCode)) {
                         throw CancellationException("Export cancelled")
                     }
@@ -83,7 +89,11 @@ class ExportEngine(context: Context) {
                         }
                     }
                     onProgress(1f)
-                    publish(outFile)
+                    if (saveTo != null) {
+                        saveTo.parentFile?.mkdirs()
+                        outFile.copyTo(saveTo, overwrite = true)
+                        Uri.fromFile(saveTo)
+                    } else publish(outFile)
                 } finally {
                     work.deleteRecursively()
                 }
@@ -140,10 +150,28 @@ class ExportEngine(context: Context) {
                 )
             }
             val spd = String.format(Locale.US, "%.4f", clip.speed)
+            val motionFx = when (project.motion) {
+                1 -> ",zoompan=z='1+0.14*exp(-on/10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x$h:fps=$fps"
+                2 -> {
+                    val bw = (w * 1.06).toInt() / 2 * 2
+                    val bh = (h * 1.06).toInt() / 2 * 2
+                    ",scale=$bw:$bh,crop=$w:$h:x='(iw-$w)/2*(1+0.9*sin(t*55)*exp(-t*7))':y='(ih-$h)/2*(1+0.9*cos(t*61)*exp(-t*7))'"
+                }
+                else -> ""
+            }
+            val interp = if (project.smoothSlowMo && !clip.isImage && clip.speed < 1f) {
+                "minterpolate=fps=$fps:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:vsbmc=1,"
+            } else ""
+            val fadeLen = minOf(0.22, clip.durationMs / 3000.0)
+            val fade = if (project.transitions && clip.durationMs >= 900L) {
+                val fd = String.format(Locale.US, "%.3f", fadeLen)
+                val fo = String.format(Locale.US, "%.3f", clip.durationMs / 1000.0 - fadeLen)
+                ",fade=t=in:st=0:d=$fd,fade=t=out:st=$fo:d=$fd"
+            } else ""
             graph += "[$idx:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
                 "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
-                "setpts=(PTS-STARTPTS)/$spd,fps=$fps,format=yuv420p," +
-                "trim=duration=$dur,setpts=PTS-STARTPTS[v$i]"
+                "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
+                "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fade[v$i]"
             graph += if (!clip.isImage && hasAudioTrack(Uri.parse(clip.uri))) {
                 "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
                     atempoChain(clip.speed) +
@@ -164,9 +192,28 @@ class ExportEngine(context: Context) {
             denoise = project.aiDenoise,
             enhance = project.aiEnhance
         )
-        if (look.isNotEmpty()) {
-            graph += "[vcat]${look.joinToString(",")}[vlook]"
+        val lookAll = look.toMutableList()
+        if (project.beatFlash && project.beatMarkersMs.isNotEmpty()) {
+            val terms = project.beatMarkersMs.filter { it < videoDurationMs }.take(150).joinToString("+") {
+                "between(t,${sec(it)},${sec(it + 110)})"
+            }
+            if (terms.isNotEmpty()) lookAll += "eq=eval=frame:brightness='0.35*($terms)':saturation='1+0.4*($terms)'"
+        }
+        if (lookAll.isNotEmpty()) {
+            graph += "[vcat]${lookAll.joinToString(",")}[vlook]"
             vLabel = "vlook"
+        }
+        if (project.bokeh) {
+            val mask = FxMasks.bokehMask(w, h, File(work, "bokeh_mask.png"))
+            val midx = inputIndex++
+            args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", mask.absolutePath)
+            graph += "[$vLabel]split[bk1][bk2]"
+            graph += "[bk2]gblur=sigma=${maxOf(8, h / 60)}[bkb]"
+            graph += "[$midx:v]scale=$w:$h,format=gray[bkm]"
+            graph += "[bkb]format=yuva420p[bkc]"
+            graph += "[bkc][bkm]alphamerge[bkd]"
+            graph += "[bk1][bkd]overlay=0:0:format=auto:shortest=1[vbok]"
+            vLabel = "vbok"
         }
 
         // 3) Overlays (text/sticker via PNG, media via picture-in-picture).
@@ -268,7 +315,7 @@ class ExportEngine(context: Context) {
     // ---------------------------------------------------------------------------------------
 
     private fun saf(uri: Uri): String =
-        FFmpegKitConfig.getSafParameterForRead(context, uri)
+        if (uri.scheme == "file") (uri.path ?: throw IllegalStateException("Bad file uri $uri")) else FFmpegKitConfig.getSafParameterForRead(context, uri)
             ?: throw IllegalStateException("Cannot open $uri for reading")
 
     private fun hasAudioTrack(uri: Uri): Boolean {
@@ -360,6 +407,12 @@ class ExportEngine(context: Context) {
         file.copyTo(dest, overwrite = true)
         MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
         return Uri.fromFile(dest)
+    }
+
+    private fun hwArgs(project: Project): List<String> {
+        val (w, h) = project.resolution.outputSize(project.aspect)
+        val mbps = (w.toLong() * h * project.resolution.fps / 1_000_000L * 0.09).toInt().coerceIn(6, 90)
+        return listOf("-c:v", "h264_mediacodec", "-b:v", "${mbps}M", "-pix_fmt", "yuv420p")
     }
 
     private companion object {

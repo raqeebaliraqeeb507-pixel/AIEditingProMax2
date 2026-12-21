@@ -28,7 +28,12 @@ class CaptionService(context: Context, private val settings: SettingsStore) {
 
     class CaptionException(message: String) : Exception(message)
 
-    suspend fun generate(project: Project, onStatus: (String) -> Unit): List<OverlayClip> =
+    suspend fun generate(
+        project: Project,
+        preset: CaptionPreset = CaptionPreset.ENGLISH,
+        style: CaptionStyle = CaptionStyle.POP,
+        onStatus: (String) -> Unit
+    ): List<OverlayClip> =
         withContext(Dispatchers.IO) {
             if (settings.sttKey.isBlank()) {
                 throw CaptionException("Add your speech-to-text API key in Me > AI Settings first.")
@@ -63,11 +68,12 @@ class CaptionService(context: Context, private val settings: SettingsStore) {
                     }
 
                     onStatus("Transcribing ${i + 1}/${clips.size}…")
-                    val json = transcribe(mp3)
+                    val json = transcribe(mp3, preset.language)
                     val segments = json.optJSONArray("segments") ?: return@forEachIndexed
                     for (s in 0 until segments.length()) {
                         val seg = segments.getJSONObject(s)
-                        val text = seg.optString("text").trim()
+                        var text = seg.optString("text").trim()
+                        if (preset.roman) text = UrduRoman.convert(text)
                         if (text.isEmpty()) continue
                         val startMs = clipOffset + (seg.optDouble("start") * 1000 / clip.speed).toLong()
                         val endMs = clipOffset + (seg.optDouble("end") * 1000 / clip.speed).toLong()
@@ -78,8 +84,10 @@ class CaptionService(context: Context, private val settings: SettingsStore) {
                             startMs = startMs,
                             durationMs = endMs - startMs,
                             posX = 0.5f,
-                            posY = 0.82f
-                        )
+                            posY = 0.78f,
+                            style = style.style,
+                            font = preset.font
+                            )
                     }
                 }
             } finally {
@@ -105,7 +113,7 @@ class CaptionService(context: Context, private val settings: SettingsStore) {
         return lines.joinToString("\n")
     }
 
-    private fun transcribe(file: File): JSONObject {
+    private fun transcribe(file: File, language: String): JSONObject {
         val boundary = "----AIEdit${System.nanoTime()}"
         val conn = URL("${settings.sttBaseUrl}/v1/audio/transcriptions").openConnection() as HttpURLConnection
         try {
@@ -126,6 +134,7 @@ class CaptionService(context: Context, private val settings: SettingsStore) {
                 }
                 field("model", settings.sttModel)
                 field("response_format", "verbose_json")
+                field("language", language)
                 out.write(
                     ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; " +
                         "filename=\"audio.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n").toByteArray()

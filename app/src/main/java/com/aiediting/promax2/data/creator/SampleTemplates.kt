@@ -29,7 +29,8 @@ object SampleTemplates {
         caption: String? = null,
         adjustments: Adjustments = Adjustments(),
         resolution: ExportResolution = ExportResolution.P1080,
-        enhance: Boolean = false
+        enhance: Boolean = false,
+        previewUrl: String? = null, motion: Int = 0, speedCurve: Boolean = false, bpm: Int = 120
     ): Template {
         val slots = List(slotCount) {
             TemplateSlot(durationMs = slotMs, speed = speed, isImage = false, replaceable = true)
@@ -48,7 +49,8 @@ object SampleTemplates {
             creatorFollowers = c.followers, tags = tags, createdAt = 1_760_000_000_000L,
             aspect = aspect, resolution = resolution, filter = filter, effect = effect,
             adjustments = adjustments, aiEnhance = enhance, aiDenoise = enhance,
-            slots = slots, overlays = overlays, beatMarkersMs = beats, uses = uses, isSample = true
+            slots = slots, overlays = overlays, beatMarkersMs = beats, uses = uses, isSample = true,
+            previewUrl = previewUrl, motion = motion, speedCurve = speedCurve, bpm = bpm
         )
     }
 
@@ -56,39 +58,47 @@ object SampleTemplates {
         sample(
             "sample_summer_drop", "Summer Beat Drop", aria, listOf("Trending", "Beat Sync", "Reels"), 128_400,
             AspectRatio.PORTRAIT, FilterPreset.WARM, EffectPreset.SHARPEN, 1200, 7, caption = "SUMMER",
-            adjustments = Adjustments(brightness = 0.04f, saturation = 1.15f)
+            adjustments = Adjustments(brightness = 0.04f, saturation = 1.15f),
+            previewUrl = "https://assets.mixkit.co/videos/1259/1259-360.mp4", motion = 1, bpm = 124
         ),
         sample(
             "sample_slowmo_flex", "Slow-Mo Flex", nova, listOf("Slow-Mo", "Trending"), 91_800,
-            AspectRatio.PORTRAIT, FilterPreset.VIVID, slotMs = 2000, slotCount = 4, speed = 0.5f, caption = "SLOW IT DOWN"
+            AspectRatio.PORTRAIT, FilterPreset.VIVID, slotMs = 2500, slotCount = 3, caption = "SLOW IT DOWN",
+            previewUrl = "https://assets.mixkit.co/videos/1261/1261-360.mp4", speedCurve = true, bpm = 90
         ),
         sample(
             "sample_neon_nights", "Neon Nights", aria, listOf("Trending", "Reels", "Beat Sync"), 77_300,
             AspectRatio.PORTRAIT, FilterPreset.COOL, EffectPreset.VIGNETTE, 1000, 6, caption = "NEON",
-            adjustments = Adjustments(contrast = 1.2f, saturation = 1.2f)
+            adjustments = Adjustments(contrast = 1.2f, saturation = 1.2f),
+            previewUrl = "https://assets.mixkit.co/videos/1232/1232-360.mp4", motion = 2, bpm = 128
         ),
         sample(
             "sample_cinematic", "Cinematic Memories", marco, listOf("Cinematic", "Travel"), 54_200,
             AspectRatio.LANDSCAPE, FilterPreset.VINTAGE, EffectPreset.VIGNETTE, 2500, 5, caption = "MEMORIES",
-            adjustments = Adjustments(contrast = 1.1f)
+            adjustments = Adjustments(contrast = 1.1f),
+            previewUrl = "https://assets.mixkit.co/videos/39878/39878-360.mp4", speedCurve = true, bpm = 80
         ),
         sample(
             "sample_vlog_recap", "Daily Vlog Recap", lina, listOf("Vlog", "Reels"), 40_700,
-            AspectRatio.PORTRAIT, FilterPreset.VIVID, slotMs = 1500, slotCount = 8, caption = "MY DAY"
+            AspectRatio.PORTRAIT, FilterPreset.VIVID, slotMs = 1500, slotCount = 8, caption = "MY DAY",
+            previewUrl = "https://assets.mixkit.co/videos/39874/39874-360.mp4", motion = 1, bpm = 110
         ),
         sample(
             "sample_travel_diary", "Travel Diary", marco, listOf("Travel", "Vlog"), 31_900,
-            AspectRatio.PORTRAIT, FilterPreset.WARM, slotMs = 2000, slotCount = 6, caption = "TRAVEL DIARY"
+            AspectRatio.PORTRAIT, FilterPreset.WARM, slotMs = 2000, slotCount = 6, caption = "TRAVEL DIARY",
+            previewUrl = "https://assets.mixkit.co/videos/1259/1259-360.mp4", bpm = 100
         ),
         sample(
             "sample_glitch_intro", "Glitch Intro", pete, listOf("AI Effects", "Reels"), 23_100,
             AspectRatio.PORTRAIT, FilterPreset.MONO, EffectPreset.GRAIN, 900, 6, caption = "GLITCH",
-            adjustments = Adjustments(contrast = 1.25f)
+            adjustments = Adjustments(contrast = 1.25f),
+            previewUrl = "https://assets.mixkit.co/videos/39875/39875-360.mp4", motion = 2, bpm = 140
         ),
         sample(
             "sample_ai_clean", "AI Clean 4K", nova, listOf("AI Effects", "Cinematic"), 15_600,
             AspectRatio.LANDSCAPE, FilterPreset.NONE, EffectPreset.SHARPEN, 3000, 4,
-            resolution = ExportResolution.K4, enhance = true
+            resolution = ExportResolution.K4, enhance = true,
+            previewUrl = "https://assets.mixkit.co/videos/39874/39874-360.mp4", bpm = 90
         )
     )
 }

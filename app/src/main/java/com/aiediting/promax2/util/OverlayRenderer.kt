@@ -38,9 +38,27 @@ object OverlayRenderer {
             when (overlay.kind) {
                 OverlayKind.TEXT -> {
                     paint.textSize = height * TEXT_HEIGHT_FRACTION
-                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    paint.setShadowLayer(height * 0.006f, 0f, 0f, Color.BLACK)
-                    drawLines(canvas, overlay.label, paint, cx, cy)
+                    paint.typeface = typefaceFor(overlay.font)
+                    when (overlay.style) {
+                        1 -> { // pop: yellow fill with a thick black outline
+                            val stroke = Paint(paint).apply {
+                                style = Paint.Style.STROKE; strokeWidth = height * 0.012f; color = Color.BLACK
+                                strokeJoin = Paint.Join.ROUND; clearShadowLayer()
+                            }
+                            drawLines(canvas, overlay.label, stroke, cx, cy)
+                            paint.color = Color.parseColor("#FFE600")
+                            drawLines(canvas, overlay.label, paint, cx, cy)
+                        }
+                        2 -> { // glow: white text with a neon cyan halo (drawn twice for strength)
+                            paint.setShadowLayer(height * 0.022f, 0f, 0f, Color.parseColor("#00E5FF"))
+                            drawLines(canvas, overlay.label, paint, cx, cy)
+                            drawLines(canvas, overlay.label, paint, cx, cy)
+                        }
+                        else -> {
+                            paint.setShadowLayer(height * 0.006f, 0f, 0f, Color.BLACK)
+                            drawLines(canvas, overlay.label, paint, cx, cy)
+                        }
+                    }
                 }
                 OverlayKind.STICKER -> {
                     paint.textSize = height * STICKER_HEIGHT_FRACTION
@@ -56,6 +74,10 @@ object OverlayRenderer {
         }
         return outFile
     }
+
+    /** Nastaliq uses the device's Nastaliq font if it ships one; otherwise Android falls back to its Arabic-script font. */
+    fun typefaceFor(font: Int): Typeface =
+        if (font == 1) Typeface.create("noto-nastaliq-urdu", Typeface.BOLD) else Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
     private fun drawLines(canvas: Canvas, text: String, paint: Paint, cx: Float, cy: Float) {
         val lines = text.split("\n")

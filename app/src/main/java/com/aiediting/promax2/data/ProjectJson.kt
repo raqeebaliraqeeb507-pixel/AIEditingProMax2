@@ -35,13 +35,15 @@ fun OverlayClip.toJson(): JSONObject = JSONObject()
     .put("uri", uri ?: JSONObject.NULL)
     .put("startMs", startMs).put("durationMs", durationMs)
     .put("posX", posX.toDouble()).put("posY", posY.toDouble())
+    .put("style", style).put("font", font)
 
 fun JSONObject.toOverlayClip() = OverlayClip(
     id = getString("id"), kind = enumOr("kind", OverlayKind.TEXT), label = getString("label"),
     uri = if (isNull("uri")) null else getString("uri"),
     startMs = getLong("startMs"), durationMs = getLong("durationMs"),
-    posX = optDouble("posX", 0.5).toFloat(), posY = optDouble("posY", 0.5).toFloat()
-)
+    posX = optDouble("posX", 0.5).toFloat(), posY = optDouble("posY", 0.5).toFloat(),
+    style = optInt("style", 0), font = optInt("font", 0)
+    )
 
 fun Project.toJson(): JSONObject = JSONObject()
     .put("id", id).put("name", name)
@@ -56,6 +58,8 @@ fun Project.toJson(): JSONObject = JSONObject()
     .put("saturation", adjustments.saturation.toDouble())
     .put("aiEnhance", aiEnhance).put("aiDenoise", aiDenoise)
     .put("beats", JSONArray(beatMarkersMs))
+    .put("smoothSlowMo", smoothSlowMo).put("bokeh", bokeh)
+    .put("beatFlash", beatFlash).put("transitions", transitions).put("motion", motion)
 
 private fun <T> JSONArray?.mapObjects(block: (JSONObject) -> T): List<T> {
     if (this == null) return emptyList()
@@ -81,5 +85,8 @@ fun JSONObject.toProject() = Project(
     ),
     aiEnhance = optBoolean("aiEnhance", false),
     aiDenoise = optBoolean("aiDenoise", false),
-    beatMarkersMs = optJSONArray("beats")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList()
-)
+    beatMarkersMs = optJSONArray("beats")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
+    smoothSlowMo = optBoolean("smoothSlowMo", false), bokeh = optBoolean("bokeh", false),
+    beatFlash = optBoolean("beatFlash", false), transitions = optBoolean("transitions", false),
+    motion = optInt("motion", 0)
+    )

@@ -8,6 +8,7 @@ import com.aiediting.promax2.data.FilterPreset
 import com.aiediting.promax2.data.OverlayClip
 import com.aiediting.promax2.data.OverlayKind
 import com.aiediting.promax2.data.Project
+import com.aiediting.promax2.data.SpeedRamp
 import com.aiediting.promax2.data.VideoClip
 import com.aiediting.promax2.data.newId
 import com.aiediting.promax2.data.toJson
@@ -70,8 +71,17 @@ data class Template(
     val beatMarkersMs: List<Long>,
     val coverUri: String? = null,
     val uses: Int = 0,
-    val isSample: Boolean = false
-) {
+    val isSample: Boolean = false,
+    /** Remote MP4 shown (muted, looping) on the Template Flex card. */
+    val previewUrl: String? = null,
+    /** Optional remote background track. When missing or unreachable a beat track is generated on the device. */
+    val audioUrl: String? = null,
+    val bpm: Int = 120,
+    /** 0 none, 1 zoom punch, 2 shake: applied at every cut. */
+    val motion: Int = 0,
+    /** Velocity curve (normal -> slow -> slowest -> slow -> normal) on the first video. */
+    val speedCurve: Boolean = false
+    ) {
     val durationMs: Long get() = slots.sumOf { it.durationMs }
     val replaceableCount: Int get() = slots.count { it.replaceable }
 }
@@ -125,7 +135,8 @@ fun buildTemplate(
 /** Maps the user's media into the template's slots and returns a ready-to-edit project. */
 fun Template.instantiate(media: List<PickedMedia>): Project {
     var next = 0
-    val clips = slots.map { s -> if (s.replaceable) fit(s, media[next++]) else fixedClip(s) }
+    val built = slots.map { s -> if (s.replaceable) fit(s, media[next++]) else fixedClip(s) }
+    val clips = if (speedCurve) SpeedRamp.applyToFirstVideo(built) else built
     return Project(
         name = title,
         aspect = aspect,
@@ -137,7 +148,9 @@ fun Template.instantiate(media: List<PickedMedia>): Project {
         adjustments = adjustments,
         aiEnhance = aiEnhance,
         aiDenoise = aiDenoise,
-        beatMarkersMs = beatMarkersMs
+        beatMarkersMs = beatMarkersMs,
+        smoothSlowMo = speedCurve,
+        motion = motion
     )
 }
 
@@ -223,6 +236,8 @@ fun Template.toJson(): JSONObject = JSONObject()
     .put("overlays", JSONArray().also { a -> overlays.forEach { a.put(it.toJson()) } })
     .put("beats", JSONArray(beatMarkersMs))
     .put("coverUri", coverUri ?: JSONObject.NULL).put("uses", uses).put("isSample", isSample)
+    .put("previewUrl", previewUrl ?: JSONObject.NULL).put("audioUrl", audioUrl ?: JSONObject.NULL)
+    .put("bpm", bpm).put("motion", motion).put("speedCurve", speedCurve)
 
 fun JSONObject.toTemplate(): Template {
     val tagsArr = optJSONArray("tags") ?: JSONArray()
@@ -246,6 +261,8 @@ fun JSONObject.toTemplate(): Template {
         slots = (0 until slotsArr.length()).map { slotsArr.getJSONObject(it).toSlot() },
         overlays = (0 until overlaysArr.length()).map { overlaysArr.getJSONObject(it).toOverlayClip() },
         beatMarkersMs = (0 until beatsArr.length()).map { beatsArr.getLong(it) },
-        coverUri = strOrNull("coverUri"), uses = optInt("uses"), isSample = optBoolean("isSample")
+        coverUri = strOrNull("coverUri"), uses = optInt("uses"), isSample = optBoolean("isSample"),
+        previewUrl = strOrNull("previewUrl"), audioUrl = strOrNull("audioUrl"),
+        bpm = optInt("bpm", 120), motion = optInt("motion", 0), speedCurve = optBoolean("speedCurve")
     )
 }

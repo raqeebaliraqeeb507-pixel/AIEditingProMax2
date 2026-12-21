@@ -99,8 +99,12 @@ data class OverlayClip(
     val startMs: Long,
     val durationMs: Long,
     val posX: Float = 0.5f,
-    val posY: Float = 0.5f
-) {
+    val posY: Float = 0.5f,
+    /** Text look: 0 plain, 1 pop (yellow, outlined), 2 glow (neon cyan). */
+    val style: Int = 0,
+    /** 0 default font, 1 Urdu Nastaliq (uses the device Nastaliq font when present). */
+    val font: Int = 0
+    ) {
     val endMs: Long get() = startMs + durationMs
 }
 
@@ -120,8 +124,15 @@ data class Project(
     val aiEnhance: Boolean = false,
     val aiDenoise: Boolean = false,
     /** Beat markers on the timeline (ms). Used for beat-synced editing and stored in templates. */
-    val beatMarkersMs: List<Long> = emptyList()
-) {
+    val beatMarkersMs: List<Long> = emptyList(),
+    /** Pro FX (all free): frame interpolation on slowed clips, background blur, beat flashes, fade transitions. */
+    val smoothSlowMo: Boolean = false,
+    val bokeh: Boolean = false,
+    val beatFlash: Boolean = false,
+    val transitions: Boolean = false,
+    /** Cut effect applied at the start of every clip: 0 none, 1 zoom punch, 2 shake. */
+    val motion: Int = 0
+    ) {
     /** Length of the main video track. */
     val videoDurationMs: Long get() = videoClips.sumOf { it.durationMs }
 
