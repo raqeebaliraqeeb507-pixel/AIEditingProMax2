@@ -358,11 +358,11 @@ private fun EnhanceResultBar(vm: EditorViewModel, onExport: () -> Unit, onKeep: 
         Text("✨ AI Enhance", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
         FilterChip(
-            selected = vm.showBefore, onClick = { vm.setShowBefore(true) },
+            selected = vm.showBefore, onClick = { vm.updateShowBefore(true) },
             label = { Text("Before", fontSize = 12.sp) }, colors = chipColors()
         )
         FilterChip(
-            selected = !vm.showBefore, onClick = { vm.setShowBefore(false) },
+            selected = !vm.showBefore, onClick = { vm.updateShowBefore(false) },
             label = { Text("After", fontSize = 12.sp) }, colors = chipColors()
         )
         Button(

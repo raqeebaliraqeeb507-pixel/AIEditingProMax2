@@ -794,7 +794,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
         announce("AI Enhance removed")
     }
 
-    fun setShowBefore(before: Boolean) {
+    fun updateShowBefore(before: Boolean) {
         showBefore = before
     }
 
