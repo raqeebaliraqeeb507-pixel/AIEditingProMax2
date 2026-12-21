@@ -236,6 +236,12 @@ private fun TimeRuler(vm: EditorViewModel, pxPerMs: Float, modifier: Modifier) {
             }
             t += minor
         }
+        // Beat markers
+        vm.project.beatMarkersMs.forEach { b ->
+            if (b >= leftMs - 50 && b <= rightMs + 50) {
+                drawCircle(Color(0xFF25F4EE), radius = 3.dp.toPx(), center = Offset(center + (b - ph) * pxPerMs, size.height - 3.dp.toPx()))
+            }
+        }
     }
 }
 

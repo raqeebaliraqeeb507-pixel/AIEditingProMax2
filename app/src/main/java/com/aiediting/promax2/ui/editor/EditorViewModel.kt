@@ -33,6 +33,9 @@ import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.data.ProjectRepository
 import com.aiediting.promax2.data.SettingsStore
 import com.aiediting.promax2.data.VideoClip
+import com.aiediting.promax2.data.creator.CreatorProfile
+import com.aiediting.promax2.data.creator.ServiceLocator
+import com.aiediting.promax2.data.creator.buildTemplate
 import com.aiediting.promax2.data.newId
 import com.aiediting.promax2.export.ExportEngine
 import com.aiediting.promax2.util.MediaProbe
@@ -46,6 +49,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 enum class Track { VIDEO, AUDIO, OVERLAY }
 
@@ -86,6 +91,10 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     var busy by mutableStateOf<String?>(null)
         private set
     var exportState by mutableStateOf<ExportUi>(ExportUi.Idle)
+        private set
+
+    /** The signed-in creator profile (null when none). */
+    var creator by mutableStateOf<CreatorProfile?>(null)
         private set
 
     /** Waveform peaks keyed by audio uri. */
@@ -142,6 +151,7 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     private var acc = 0f
 
     init {
+        viewModelScope.launch { ServiceLocator.accounts.profile.collect { creator = it } }
         refreshWaveforms()
         syncPlaylist()
         viewModelScope.launch {
@@ -772,6 +782,95 @@ class EditorViewModel(app: Application, private val projectId: String) : Android
     // =====================================================================================
     //  Export
     // =====================================================================================
+
+    // =====================================================================================
+    //  Beat markers
+    // =====================================================================================
+
+    /** Adds a marker at the playhead, or removes the one that is already there. */
+    fun toggleBeatAtPlayhead() {
+        if (project.videoClips.isEmpty()) return say("Add a clip first")
+        val ph = playheadMs
+        val near = project.beatMarkersMs.firstOrNull { abs(it - ph) <= 150 }
+        change { p ->
+            p.copy(beatMarkersMs = if (near != null) p.beatMarkersMs - near else (p.beatMarkersMs + ph).sorted())
+        }
+    }
+
+    fun clearBeats() = change { it.copy(beatMarkersMs = emptyList()) }
+
+    fun seekBeat(next: Boolean) {
+        val ph = playheadMs
+        val beats = project.beatMarkersMs
+        val target = if (next) beats.firstOrNull { it > ph + 50 } else beats.lastOrNull { it < ph - 50 }
+        if (target == null) say("No ${if (next) "next" else "previous"} beat marker") else seekTo(target)
+    }
+
+    /** Energy-based beat detection on the selected (or first) audio clip's waveform. */
+    fun autoBeats() {
+        val clip = selection?.takeIf { it.track == Track.AUDIO }
+            ?.let { s -> project.audioClips.firstOrNull { it.id == s.id } }
+            ?: project.audioClips.firstOrNull()
+            ?: return say("Add an audio clip first")
+        val peaks = waveforms[clip.uri]
+        if (peaks == null || peaks.isEmpty()) return say("Still analysing the audio, try again in a moment")
+
+        val hopMs = 1000f / WaveformExtractor.PEAKS_PER_SECOND
+        val window = 10
+        val found = mutableListOf<Long>()
+        var last = -100
+        for (i in 1 until peaks.size - 1) {
+            val from = max(0, i - window)
+            val to = min(peaks.size - 1, i + window)
+            var sum = 0f
+            for (j in from..to) sum += peaks[j]
+            val mean = sum / (to - from + 1)
+            val v = peaks[i]
+            if (v > 0.12f && v > mean * 1.4f && v >= peaks[i - 1] && v >= peaks[i + 1] && i - last >= 6) {
+                val t = clip.startMs + (i * hopMs).toLong() - clip.trimStartMs
+                if (t >= clip.startMs && t < clip.endMs && t <= project.videoDurationMs) found += t
+                last = i
+            }
+        }
+        if (found.isEmpty()) return say("No clear beats found in this audio")
+        change { p -> p.copy(beatMarkersMs = (p.beatMarkersMs + found).distinct().sorted()) }
+        say("Added ${found.size} beat markers")
+    }
+
+    // =====================================================================================
+    //  Template Flex
+    // =====================================================================================
+
+    /** Publishes the current edit as a template. Creates the creator profile on the spot if needed. */
+    fun publishTemplate(
+        title: String, tags: List<String>, replaceable: List<Boolean>,
+        newName: String, newUsername: String, onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val existing = creator
+                val profile = if (existing != null && existing.isCreator) {
+                    existing
+                } else {
+                    val name = newName.trim()
+                    val user = newUsername.trim().trimStart('@').lowercase()
+                        .filter { it.isLetterOrDigit() || it == '.' || it == '_' }
+                    if (name.isEmpty() || user.isEmpty()) return@launch say("Enter your creator name and username")
+                    val p = (existing ?: CreatorProfile(name = name, username = user))
+                        .copy(name = name, username = user, isCreator = true)
+                    ServiceLocator.accounts.saveProfile(p)
+                    p
+                }
+                ServiceLocator.templates.publish(buildTemplate(project, title.trim(), tags, replaceable, profile))
+                say("Published to Template Flex")
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                say(e.message ?: "Publishing failed")
+            }
+        }
+    }
 
     fun startExport() {
         if (project.videoClips.isEmpty()) return say("Add a clip before exporting")

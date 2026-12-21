@@ -55,6 +55,7 @@ fun Project.toJson(): JSONObject = JSONObject()
     .put("contrast", adjustments.contrast.toDouble())
     .put("saturation", adjustments.saturation.toDouble())
     .put("aiEnhance", aiEnhance).put("aiDenoise", aiDenoise)
+    .put("beats", JSONArray(beatMarkersMs))
 
 private fun <T> JSONArray?.mapObjects(block: (JSONObject) -> T): List<T> {
     if (this == null) return emptyList()
@@ -79,5 +80,6 @@ fun JSONObject.toProject() = Project(
         saturation = optDouble("saturation", 1.0).toFloat()
     ),
     aiEnhance = optBoolean("aiEnhance", false),
-    aiDenoise = optBoolean("aiDenoise", false)
+    aiDenoise = optBoolean("aiDenoise", false),
+    beatMarkersMs = optJSONArray("beats")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList()
 )

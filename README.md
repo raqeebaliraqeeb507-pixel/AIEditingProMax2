@@ -18,3 +18,9 @@ compile fixes on first sync, then test on a real device (preview and FFmpeg expo
 - AI Enhance/Denoise are classic FFmpeg filters (hqdn3d, unsharp, scale), not neural networks.
 - Effects (blur, grain, ...) are applied on export; filters and adjustments preview live.
 - AI Background Remover is not included.
+
+## Creator accounts and Template Flex
+- Me tab: create a local Creator Profile (name, @username, bio, avatar), "Become a Creator", My Templates.
+- Editor top bar: **Post** publishes the current edit as a template (title, tags, replaceable clips).
+- Templates tab: Template Flex feed with eight sample templates; **Use Template** maps your media into the slots.
+- Storage is DataStore on the device. `docs/FIREBASE.md` explains how to switch to Firebase.

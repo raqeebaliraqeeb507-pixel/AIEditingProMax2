@@ -16,6 +16,10 @@ import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.data.ProjectRepository
 import com.aiediting.promax2.data.SettingsStore
 import com.aiediting.promax2.data.VideoClip
+import com.aiediting.promax2.data.creator.PickedMedia
+import com.aiediting.promax2.data.creator.ServiceLocator
+import com.aiediting.promax2.data.creator.Template
+import com.aiediting.promax2.data.creator.instantiate
 import com.aiediting.promax2.util.MediaProbe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -66,6 +70,41 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.delete(id) }
             refresh()
+        }
+    }
+
+    /**
+     * One-tap "Use Template": maps the picked media into the template's slots (in order), applies its
+     * look, overlays and beat markers, saves the project and opens it.
+     */
+    fun createFromTemplate(template: Template, uris: List<Uri>, onCreated: (String) -> Unit) {
+        val needed = template.replaceableCount
+        viewModelScope.launch {
+            busy = true
+            try {
+                val picked = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        MediaProbe.takePersistableRead(getApplication(), uri)
+                        val info = MediaProbe.probe(getApplication(), uri)
+                        if (!info.isImage && info.durationMs <= 0) null
+                        else PickedMedia(uri.toString(), info.name, info.isImage, info.durationMs)
+                    }
+                }
+                if (picked.size < needed) {
+                    message = "This template needs $needed photos or videos. You picked ${picked.size}."
+                    return@launch
+                }
+                val project = template.instantiate(picked.take(needed))
+                withContext(Dispatchers.IO) { repo.upsert(project) }
+                runCatching { ServiceLocator.templates.recordUse(template.id) }
+                onCreated(project.id)
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                message = e.message ?: "Couldn't create the project"
+            } finally {
+                busy = false
+            }
         }
     }
 

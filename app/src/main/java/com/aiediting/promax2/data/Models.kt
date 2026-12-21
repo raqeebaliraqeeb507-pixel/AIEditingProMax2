@@ -118,7 +118,9 @@ data class Project(
     val effect: EffectPreset = EffectPreset.NONE,
     val adjustments: Adjustments = Adjustments(),
     val aiEnhance: Boolean = false,
-    val aiDenoise: Boolean = false
+    val aiDenoise: Boolean = false,
+    /** Beat markers on the timeline (ms). Used for beat-synced editing and stored in templates. */
+    val beatMarkersMs: List<Long> = emptyList()
 ) {
     /** Length of the main video track. */
     val videoDurationMs: Long get() = videoClips.sumOf { it.durationMs }

@@ -29,7 +29,10 @@ class App : Application(), ImageLoaderFactory {
         super.onCreate()
         // The crash screen runs in its own ":crash" process; never install the handler there,
         // otherwise a crash inside CrashActivity could relaunch itself in a loop.
-        if (!isCrashProcess()) installCrashHandler()
+        if (!isCrashProcess()) {
+            com.aiediting.promax2.data.creator.ServiceLocator.init(this)
+            installCrashHandler()
+        }
     }
 
     private fun installCrashHandler() {

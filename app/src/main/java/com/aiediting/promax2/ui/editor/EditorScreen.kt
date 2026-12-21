@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SkipNext
@@ -161,6 +162,7 @@ fun EditorScreen(
     var speedOpen by rememberSaveable { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var textDialog by remember { mutableStateOf<TextDialogState?>(null) }
+    var showPublish by remember { mutableStateOf(false) }
     var startActionDone by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
@@ -219,7 +221,14 @@ fun EditorScreen(
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(EditorColors.Background)) {
-                TopBar(vm, onClose = leave)
+                TopBar(vm, onClose = leave, onPost = {
+                    if (vm.project.videoClips.isEmpty()) {
+                        scope.launch { snackbar.showSnackbar("Add a clip before posting a template") }
+                    } else {
+                        vm.pause()
+                        showPublish = true
+                    }
+                })
 
                 Box(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -275,6 +284,8 @@ fun EditorScreen(
 
     ExportDialogs(vm)
 
+    if (showPublish) PublishTemplateDialog(vm, onDismiss = { showPublish = false })
+
     if (fullscreen) {
         val activity = context.findActivity()
         DisposableEffect(Unit) {
@@ -312,7 +323,7 @@ fun EditorScreen(
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun TopBar(vm: EditorViewModel, onClose: () -> Unit) {
+private fun TopBar(vm: EditorViewModel, onClose: () -> Unit, onPost: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -348,7 +359,17 @@ private fun TopBar(vm: EditorViewModel, onClose: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
+        androidx.compose.material3.OutlinedButton(
+            onClick = onPost,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Icon(Icons.Filled.Publish, "Post as template", tint = EditorColors.Cyan, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Post", color = EditorColors.Cyan, fontSize = 13.sp)
+        }
+        Spacer(Modifier.width(8.dp))
         Button(
             onClick = { vm.startExport() },
             colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black),
@@ -533,6 +554,13 @@ private fun AudioPanel(vm: EditorViewModel, onAddAudio: () -> Unit) {
         item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
         item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
         item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }
+        item { ToolButton(Icons.Filled.GraphicEq, "Beat marker") { vm.toggleBeatAtPlayhead() } }
+        item { ToolButton(Icons.Filled.AutoAwesome, "Auto beats") { vm.autoBeats() } }
+        item { ToolButton(Icons.Filled.SkipPrevious, "Prev beat") { vm.seekBeat(false) } }
+        item { ToolButton(Icons.Filled.SkipNext, "Next beat") { vm.seekBeat(true) } }
+        item {
+            ToolButton(Icons.Filled.Close, "Clear beats", enabled = vm.project.beatMarkersMs.isNotEmpty()) { vm.clearBeats() }
+        }
     }
 }
 

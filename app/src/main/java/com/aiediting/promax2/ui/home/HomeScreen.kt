@@ -85,6 +85,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import com.aiediting.promax2.data.Project
+import com.aiediting.promax2.data.creator.Template
 import com.aiediting.promax2.data.formatTime
 import com.aiediting.promax2.ui.ailab.AILabScreen
 import com.aiediting.promax2.ui.ailab.LabTool
@@ -100,7 +101,7 @@ const val TAB_AI_LAB = 2
 const val TAB_ME = 3
 
 /** What to do once the user has picked media for a new project. */
-private data class PendingCreate(val preset: ProjectPreset?, val action: String?)
+private data class PendingCreate(val preset: ProjectPreset?, val action: String?, val template: Template? = null)
 
 /**
  * Bottom-navigation shell: Edit, Templates, AI Lab, Me.
@@ -121,11 +122,21 @@ fun HomeRoot(
         val p = pending
         pending = null
         if (p != null && uris.isNotEmpty()) {
-            vm.create(uris, p.preset) { id -> onOpenEditor(id, p.action) }
+            if (p.template != null) {
+                vm.createFromTemplate(p.template, uris) { id -> onOpenEditor(id, null) }
+            } else {
+                vm.create(uris, p.preset) { id -> onOpenEditor(id, p.action) }
+            }
         }
     }
     fun pickFor(preset: ProjectPreset?, action: String?) {
         pending = PendingCreate(preset, action)
+        picker.launch(arrayOf("video/*", "image/*"))
+    }
+
+    fun pickForTemplate(t: Template) {
+        pending = PendingCreate(null, null, t)
+        vm.message = "Pick ${t.replaceableCount} photo(s) or video(s) for \"${t.title}\""
         picker.launch(arrayOf("video/*", "image/*"))
     }
 
@@ -188,14 +199,14 @@ fun HomeRoot(
                     },
                     onVoice = { pickFor(null, "VOICE") }
                 )
-                TAB_TEMPLATES -> TemplatesScreen(onUse = { pickFor(it, null) })
+                TAB_TEMPLATES -> TemplatesScreen(onUse = { pickForTemplate(it) })
                 TAB_AI_LAB -> AILabScreen(
                     initialTool = LabTool.values()[labTool],
                     onEditVideo = { uri: Uri ->
                         vm.create(listOf(uri), null, "AI video") { id -> onOpenEditor(id, null) }
                     }
                 )
-                TAB_ME -> MeScreen(vm.settings)
+                TAB_ME -> MeScreen(vm.settings, onUseTemplate = { pickForTemplate(it) })
             }
             if (vm.busy) {
                 Box(
