@@ -11,7 +11,7 @@ fun VideoClip.toJson(): JSONObject = JSONObject()
     .put("sourceDurationMs", sourceDurationMs)
     .put("trimStartMs", trimStartMs).put("trimEndMs", trimEndMs)
     .put("speed", speed.toDouble())
-    .put("transition", transition.name).put("rotationDeg", rotationDeg).put("mirrorH", mirrorH)
+    .put("transition", transition.name).put("rotationDeg", rotationDeg).put("mirrorH", mirrorH).put("volume", volume.toDouble()).put("muted", muted)
 
 fun JSONObject.toVideoClip() = VideoClip(
     id = getString("id"), uri = getString("uri"), name = getString("name"),
@@ -19,18 +19,24 @@ fun JSONObject.toVideoClip() = VideoClip(
     trimStartMs = getLong("trimStartMs"), trimEndMs = getLong("trimEndMs"),
     speed = optDouble("speed", 1.0).toFloat(),
     transition = enumOr("transition", ClipTransition.NONE),
-    rotationDeg = optInt("rotationDeg", 0), mirrorH = optBoolean("mirrorH", false)
+    rotationDeg = optInt("rotationDeg", 0), mirrorH = optBoolean("mirrorH", false),
+    volume = optDouble("volume", 1.0).toFloat(), muted = optBoolean("muted", false)
 )
 
 fun AudioClip.toJson(): JSONObject = JSONObject()
     .put("id", id).put("uri", uri).put("name", name).put("startMs", startMs)
     .put("sourceDurationMs", sourceDurationMs)
     .put("trimStartMs", trimStartMs).put("trimEndMs", trimEndMs)
+    .put("volume", volume.toDouble()).put("muted", muted)
+    .put("fadeInMs", fadeInMs).put("fadeOutMs", fadeOutMs).put("voiceEffect", voiceEffect.name)
 
 fun JSONObject.toAudioClip() = AudioClip(
     id = getString("id"), uri = getString("uri"), name = getString("name"),
     startMs = getLong("startMs"), sourceDurationMs = getLong("sourceDurationMs"),
-    trimStartMs = getLong("trimStartMs"), trimEndMs = getLong("trimEndMs")
+    trimStartMs = getLong("trimStartMs"), trimEndMs = getLong("trimEndMs"),
+    volume = optDouble("volume", 1.0).toFloat(), muted = optBoolean("muted", false),
+    fadeInMs = optLong("fadeInMs", 0L), fadeOutMs = optLong("fadeOutMs", 0L),
+    voiceEffect = enumOr("voiceEffect", VoiceEffect.NONE)
 )
 
 fun OverlayClip.toJson(): JSONObject = JSONObject()
@@ -39,13 +45,24 @@ fun OverlayClip.toJson(): JSONObject = JSONObject()
     .put("startMs", startMs).put("durationMs", durationMs)
     .put("posX", posX.toDouble()).put("posY", posY.toDouble())
     .put("style", style).put("font", font)
+    .put("scale", scale.toDouble()).put("rotationDeg", rotationDeg.toDouble())
+    .put("keyframes", JSONArray().also { a -> keyframes.forEach { k ->
+        a.put(JSONObject().put("timeMs", k.timeMs).put("posX", k.posX.toDouble()).put("posY", k.posY.toDouble())
+            .put("scale", k.scale.toDouble()).put("rotationDeg", k.rotationDeg.toDouble()))
+    } })
 
 fun JSONObject.toOverlayClip() = OverlayClip(
     id = getString("id"), kind = enumOr("kind", OverlayKind.TEXT), label = getString("label"),
     uri = if (isNull("uri")) null else getString("uri"),
     startMs = getLong("startMs"), durationMs = getLong("durationMs"),
     posX = optDouble("posX", 0.5).toFloat(), posY = optDouble("posY", 0.5).toFloat(),
-    style = optInt("style", 0), font = optInt("font", 0)
+    style = optInt("style", 0), font = optInt("font", 0),
+    scale = optDouble("scale", 1.0).toFloat(), rotationDeg = optDouble("rotationDeg", 0.0).toFloat(),
+    keyframes = optJSONArray("keyframes")?.let { a -> (0 until a.length()).map { i ->
+        val k = a.getJSONObject(i)
+        OverlayKeyframe(k.getLong("timeMs"), k.getDouble("posX").toFloat(), k.getDouble("posY").toFloat(),
+            k.getDouble("scale").toFloat(), k.getDouble("rotationDeg").toFloat())
+    } } ?: emptyList()
     )
 
 fun Project.toJson(): JSONObject = JSONObject()

@@ -1,4 +1,5 @@
 package com.aiediting.promax2.ui.editor
+import android.Manifest
 import androidx.compose.material.icons.filled.*
 import com.aiediting.promax2.data.ClipTransition
 import android.app.Activity
@@ -635,7 +636,18 @@ colors = chipColors()
 }
 @Composable
 private fun AudioPanel(vm: EditorViewModel, onAddAudio: () -> Unit) {
+var settings by remember { mutableStateOf(false) }
+val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) vm.startVoiceover()
+}
+if (settings) SoundDialog(vm) { settings = false }
 ToolRow {
+item {
+    ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Record voiceover") {
+        if (vm.recording) vm.stopVoiceover() else mic.launch(Manifest.permission.RECORD_AUDIO)
+    }
+}
+item { ToolButton(Icons.Filled.Tune, "Volume & FX") { settings = true } }
 item { ToolButton(Icons.Filled.MusicNote, "Add sound") { onAddAudio() } }
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
@@ -654,6 +666,8 @@ private fun TextPanel(vm: EditorViewModel, onAddText: () -> Unit, onEditText: ()
 ToolRow {
 item { ToolButton(Icons.Filled.TextFields, "Add text") { onAddText() } }
 item { ToolButton(Icons.Filled.Edit, "Edit text") { onEditText() } }
+item { ToolButton(Icons.Filled.Diamond, if (vm.hasKeyframeAtPlayhead) "Remove key" else "Add keyframe") { vm.toggleKeyframe() } }
+item { ToolButton(Icons.Filled.RecordVoiceOver, "Text to speech") { vm.textToSpeech() } }
 item { ToolButton(Icons.Filled.ClosedCaption, "Auto captions") { vm.openCaptionDialog() } }
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
@@ -680,6 +694,7 @@ contentAlignment = Alignment.Center
 private fun OverlayPanel(vm: EditorViewModel, onAddOverlay: () -> Unit) {
 ToolRow {
 item { ToolButton(Icons.Filled.Layers, "Add overlay") { onAddOverlay() } }
+item { ToolButton(Icons.Filled.Diamond, if (vm.hasKeyframeAtPlayhead) "Remove key" else "Add keyframe") { vm.toggleKeyframe() } }
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
 item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }

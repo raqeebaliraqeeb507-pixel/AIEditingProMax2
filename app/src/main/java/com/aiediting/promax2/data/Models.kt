@@ -57,6 +57,11 @@ enum class ClipTransition(val label: String, val xfade: String? = null) {
     NONE("None"), FADE("Fade"), DISSOLVE("Dissolve", "fade"), WIPE_LEFT("Wipe left", "wipeleft"), ZOOM_IN("Zoom in")
 }
 
+enum class VoiceEffect(val label: String) { NONE("None"), DEEP("Deep"), CHIPMUNK("Chipmunk"), ROBOT("Robot"), ECHO("Echo") }
+
+/** [timeMs] is relative to the overlay's start. */
+data class OverlayKeyframe(val timeMs: Long, val posX: Float, val posY: Float, val scale: Float, val rotationDeg: Float)
+
 /** A clip on the main video track (a video, or a still image shown for [durationMs]). */
 data class VideoClip(
     val id: String = newId(),
@@ -69,7 +74,9 @@ data class VideoClip(
     val speed: Float = 1f,
     val transition: ClipTransition = ClipTransition.NONE,
     val rotationDeg: Int = 0,
-    val mirrorH: Boolean = false
+    val mirrorH: Boolean = false,
+    val volume: Float = 1f,
+    val muted: Boolean = false
 ) {
     val transitionMs: Long get() = minOf(500L, durationMs / 2)
     /** Length of the trimmed source section, before speed is applied. */
@@ -87,9 +94,22 @@ data class AudioClip(
     val startMs: Long,
     val sourceDurationMs: Long,
     val trimStartMs: Long,
-    val trimEndMs: Long
+    val trimEndMs: Long,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+    val voiceEffect: VoiceEffect = VoiceEffect.NONE
 ) {
     val durationMs: Long get() = trimEndMs - trimStartMs
+    /** Loudness at [localMs] into the clip, with linear fades (matches FFmpeg afade). */
+    fun gainAt(localMs: Long): Float {
+        if (muted) return 0f
+        var g = volume
+        if (fadeInMs > 0) g *= (localMs.toFloat() / fadeInMs).coerceIn(0f, 1f)
+        if (fadeOutMs > 0) g *= ((durationMs - localMs).toFloat() / fadeOutMs).coerceIn(0f, 1f)
+        return g
+    }
     val endMs: Long get() = startMs + durationMs
 }
 
@@ -111,9 +131,29 @@ data class OverlayClip(
     /** Text look: 0 plain, 1 pop (yellow, outlined), 2 glow (neon cyan). */
     val style: Int = 0,
     /** 0 default font, 1 Urdu Nastaliq (uses the device Nastaliq font when present). */
-    val font: Int = 0
+    val font: Int = 0,
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val keyframes: List<OverlayKeyframe> = emptyList()
     ) {
     val endMs: Long get() = startMs + durationMs
+
+    /** Pose at [localMs] after the overlay's start; smoothstep between keyframes (same curve as export). */
+    fun poseAt(localMs: Long): OverlayKeyframe {
+        val k = keyframes
+        if (k.isEmpty()) return OverlayKeyframe(localMs, posX, posY, scale, rotationDeg)
+        val i = k.indexOfLast { it.timeMs <= localMs }
+        if (i < 0) return k.first()
+        if (i == k.lastIndex) return k.last()
+        val a = k[i]
+        val b = k[i + 1]
+        val u = (localMs - a.timeMs).toFloat() / (b.timeMs - a.timeMs)
+        val s = u * u * (3 - 2 * u)
+        fun mix(x: Float, y: Float) = x + (y - x) * s
+        return OverlayKeyframe(localMs, mix(a.posX, b.posX), mix(a.posY, b.posY), mix(a.scale, b.scale), mix(a.rotationDeg, b.rotationDeg))
+    }
+
+    fun shiftKeys(byMs: Long) = copy(keyframes = keyframes.map { it.copy(timeMs = it.timeMs - byMs) })
 }
 
 data class Project(

@@ -1,5 +1,6 @@
 package com.aiediting.promax2.util
 
+import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -75,6 +76,29 @@ object OverlayRenderer {
         return outFile
     }
 
+    /** A text/sticker drawn [zoom] times larger and cropped around its center, so it can be rotated and scaled. */
+    fun renderSprite(overlay: OverlayClip, width: Int, height: Int, zoom: Float, outFile: File): File {
+        val w = (width * zoom).toInt()
+        val h = (height * zoom).toInt()
+        renderToPng(overlay.copy(posX = 0.5f, posY = 0.5f), w, h, outFile)
+        val full = BitmapFactory.decodeFile(outFile.absolutePath)
+        val row = IntArray(w)
+        var dx = 1
+        var dy = 1
+        for (y in 0 until h) {
+            full.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) if (row[x] ushr 24 != 0) {
+                dx = maxOf(dx, kotlin.math.abs(x - w / 2) + 1)
+                dy = maxOf(dy, kotlin.math.abs(y - h / 2) + 1)
+            }
+        }
+        dx = minOf(dx, w / 2)
+        dy = minOf(dy, h / 2)
+        val cut = Bitmap.createBitmap(full, w / 2 - dx, h / 2 - dy, dx * 2, dy * 2)
+        FileOutputStream(outFile).use { cut.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return outFile
+    }
+
     /** Nastaliq uses the device's Nastaliq font if it ships one; otherwise Android falls back to its Arabic-script font. */
     fun typefaceFor(font: Int): Typeface =
         if (font == 1) Typeface.create("noto-nastaliq-urdu", Typeface.BOLD) else Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -90,3 +114,4 @@ object OverlayRenderer {
         }
     }
 }
+

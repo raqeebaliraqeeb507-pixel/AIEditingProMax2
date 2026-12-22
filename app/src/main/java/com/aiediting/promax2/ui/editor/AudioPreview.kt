@@ -2,6 +2,8 @@
 
 package com.aiediting.promax2.ui.editor
 
+import com.aiediting.promax2.util.VoiceTools
+import android.net.Uri
 import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -22,7 +24,8 @@ class AudioPreview(private val context: Context) {
         players.keys.filter { it !in alive }.forEach { release(it) }
 
         for (c in clips) {
-            val sig = "${c.uri}:${c.trimStartMs}:${c.trimEndMs}"
+            val fx = VoiceTools.preview(context, c)
+            val sig = "${c.uri}:${c.trimStartMs}:${c.trimEndMs}:${fx?.name}"
             if (signatures[c.id] != null && signatures[c.id] != sig) release(c.id)
 
             val active = playing && playheadMs >= c.startMs && playheadMs < c.endMs
@@ -34,7 +37,8 @@ class AudioPreview(private val context: Context) {
             if (p == null) {
                 p = ExoPlayer.Builder(context).build().apply {
                     setMediaItem(
-                        MediaItem.Builder()
+                        if (fx != null) MediaItem.fromUri(Uri.fromFile(fx))
+                        else MediaItem.Builder()
                             .setUri(c.uri)
                             .setClippingConfiguration(
                                 MediaItem.ClippingConfiguration.Builder()
@@ -50,6 +54,7 @@ class AudioPreview(private val context: Context) {
                 signatures[c.id] = sig
             }
             val wanted = playheadMs - c.startMs
+            p.volume = c.gainAt(wanted).coerceIn(0f, 1f)
             if (abs(p.currentPosition - wanted) > 350) p.seekTo(wanted)
             if (!p.isPlaying) p.play()
         }
@@ -64,3 +69,4 @@ class AudioPreview(private val context: Context) {
         players.keys.toList().forEach { release(it) }
     }
 }
+

@@ -1,5 +1,6 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -102,6 +103,13 @@ modifier
 .background(Color.Black)
 .clipToBounds()
 .pointerInput(Unit) { detectTapGestures { vm.clearSelection() } }
+.pointerInput(Unit) {
+    detectTransformGestures { _, pan, zoom, turn ->
+        vm.selectedOverlay?.let {
+            vm.transformOverlay(it.id, pan.x / size.width, pan.y / size.height, zoom, turn)
+        }
+    }
+}
 ) {
 val canvasW = constraints.maxWidth.toFloat()
 val canvasH = constraints.maxHeight.toFloat()
@@ -314,16 +322,14 @@ it.place(
 private fun OverlayView(vm: EditorViewModel, o: OverlayClip, canvasW: Float, canvasH: Float) {
 val selected = vm.selection?.id == o.id
 val density = LocalDensity.current
-val dragModifier = Modifier
-.pointerInput(o.id) { detectTapGestures { vm.select(Track.OVERLAY, o.id) } }
-.pointerInput(o.id) {
-detectDragGestures(onDragStart = { vm.select(Track.OVERLAY, o.id) }) { change, drag: Offset ->
-change.consume()
-vm.moveOverlay(o.id, drag.x / canvasW, drag.y / canvasH)
+val dragModifier = Modifier.pointerInput(o.id) {
+    // Select on touch-down; the canvas then drags, pinches and rotates the selection.
+    detectTapGestures(onPress = { vm.select(Track.OVERLAY, o.id) })
 }
-}
+val pose by remember(o) { derivedStateOf { o.poseAt((vm.playheadMs - o.startMs).coerceIn(0L, o.durationMs)) } }
 val frame = if (selected) Modifier.border(1.5.dp, EditorColors.Cyan, RoundedCornerShape(4.dp)) else Modifier
-CenteredAt(o.posX, o.posY) {
+CenteredAt(pose.posX, pose.posY) {
+Box(Modifier.graphicsLayer { scaleX = pose.scale; scaleY = pose.scale; rotationZ = pose.rotationDeg }) {
 when (o.kind) {
 OverlayKind.TEXT -> Text(
 text = o.label,
@@ -352,6 +358,7 @@ modifier = Modifier
 .then(frame)
 .then(dragModifier)
 )
+}
 }
 }
 }

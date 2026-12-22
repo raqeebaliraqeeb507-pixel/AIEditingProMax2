@@ -1,5 +1,8 @@
 package com.aiediting.promax2.export
 
+import com.aiediting.promax2.data.OverlayClip
+import com.aiediting.promax2.data.OverlayKeyframe
+import com.aiediting.promax2.util.VoiceTools
 import com.aiediting.promax2.data.ClipTransition
 import android.content.ContentValues
 import android.content.Context
@@ -208,7 +211,8 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             graph += if (!clip.isImage && hasAudioTrack(Uri.parse(clip.uri))) {
                 "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
                     atempoChain(clip.speed) +
-                    "apad=whole_dur=$dur,atrim=0:$dur,asetpts=PTS-STARTPTS[a$i]"
+                    "apad=whole_dur=$dur,atrim=0:$dur,asetpts=PTS-STARTPTS," +
+                    "volume=${frac(if (clip.muted) 0f else clip.volume)}[a$i]"
             } else {
                 "anullsrc=r=44100:cl=stereo:d=$dur,aformat=sample_fmts=fltp[a$i]"
             }
@@ -255,28 +259,31 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             val s = sec(o.startMs)
             val e = sec(minOf(o.endMs, videoDurationMs))
             val idx = inputIndex++
-            when (o.kind) {
-                OverlayKind.TEXT, OverlayKind.STICKER -> {
-                    val png = OverlayRenderer.renderToPng(o, w, h, File(work, "overlay_$n.png"))
-                    args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", png.absolutePath)
-                    graph += "[$vLabel][$idx:v]overlay=0:0:format=auto:enable='between(t,$s,$e)'[ov$n]"
+            val zoom = minOf(3f, maxOf(1f, if (o.keyframes.isEmpty()) o.scale else o.keyframes.maxOf { it.scale }),
+                maxOf(1f, 4320f / maxOf(w, h)))
+            if (o.kind == OverlayKind.MEDIA) {
+                val uri = Uri.parse(o.uri ?: return@forEachIndexed)
+                val dur = sec(o.durationMs)
+                val isImage = context.contentResolver.getType(uri).orEmpty().startsWith("image/") || uri.path?.endsWith(".jpg") == true
+                if (isImage) {
+                    val img = prepareImage(uri, work, "overlay_media_$n", w)
+                    args += listOf("-loop", "1", "-framerate", fps.toString(), "-t", dur, "-i", img.absolutePath)
+                } else {
+                    args += listOf("-t", dur, "-i", saf(uri))
                 }
-                OverlayKind.MEDIA -> {
-                    val uri = Uri.parse(o.uri ?: return@forEachIndexed)
-                    val dur = sec(o.durationMs)
-                    val isImage = context.contentResolver.getType(uri).orEmpty().startsWith("image/")
-                    if (isImage) {
-                        val img = prepareImage(uri, work, "overlay_media_$n", w)
-                        args += listOf("-loop", "1", "-framerate", fps.toString(), "-t", dur, "-i", img.absolutePath)
-                    } else {
-                        args += listOf("-t", dur, "-i", saf(uri))
-                    }
-                    val pipWidth = ((w * 0.35f).toInt() / 2) * 2
-                    graph += "[$idx:v]scale=$pipWidth:-2,setsar=1,setpts=PTS-STARTPTS+$s/TB[mo$n]"
-                    graph += "[$vLabel][mo$n]overlay=x=W*${frac(o.posX)}-w/2:y=H*${frac(o.posY)}-h/2:" +
-                        "eof_action=pass:enable='between(t,$s,$e)'[ov$n]"
-                }
+                val pipWidth = ((w * 0.35f * zoom).toInt() / 2) * 2
+                graph += "[$idx:v]scale=$pipWidth:-2,setsar=1,setpts=PTS-STARTPTS+$s/TB,format=rgba[src$n]"
+            } else {
+                val png = OverlayRenderer.renderSprite(o, w, h, zoom, File(work, "overlay_$n.png"))
+                args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", png.absolutePath)
+                graph += "[$idx:v]format=rgba[src$n]"
             }
+            val size = "(${anim(o) { it.scale }})/${frac(zoom)}"
+            val turns = o.rotationDeg != 0f || o.keyframes.any { it.rotationDeg != 0f }
+            val rotate = if (turns) "rotate=a='(${anim(o) { it.rotationDeg }})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none," else ""
+            graph += "[src$n]${rotate}scale=w='max(2,trunc(iw*$size/2)*2)':h='max(2,trunc(ih*$size/2)*2)':eval=frame[sp$n]"
+            graph += "[$vLabel][sp$n]overlay=x='W*(${anim(o) { it.posX }})-w/2':y='H*(${anim(o) { it.posY }})-h/2':" +
+                "eval=frame:eof_action=pass:format=auto:enable='between(t,$s,$e)'[ov$n]"
             vLabel = "ov$n"
         }
 
@@ -288,7 +295,7 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             val idx = inputIndex++
             args += listOf("-ss", sec(a.trimStartMs), "-t", sec(a.durationMs), "-i", saf(Uri.parse(a.uri)))
             graph += "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
-                "asetpts=PTS-STARTPTS,adelay=${a.startMs}|${a.startMs}[bg$j]"
+                "asetpts=PTS-STARTPTS," + audioFx(a) + "adelay=${a.startMs}|${a.startMs}[bg$j]"
             bgLabels += "[bg$j]"
         }
         if (bgLabels.isNotEmpty()) {
@@ -305,6 +312,29 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             totalMs = videoDurationMs,
             fps = fps
         )
+    }
+
+    /** Voice effect, volume and fades for a background clip, ending with a comma. */
+    private fun audioFx(a: com.aiediting.promax2.data.AudioClip): String {
+        val d = sec(a.durationMs)
+        val out = StringBuilder()
+        VoiceTools.filter(a.voiceEffect)?.let { out.append("$it,apad=whole_dur=$d,atrim=0:$d,") }
+        out.append("volume=${frac(if (a.muted) 0f else a.volume)},")
+        if (a.fadeInMs > 0) out.append("afade=t=in:st=0:d=${sec(a.fadeInMs)},")
+        if (a.fadeOutMs > 0) out.append("afade=t=out:st=${sec((a.durationMs - a.fadeOutMs).coerceAtLeast(0))}:d=${sec(a.fadeOutMs)},")
+        return out.toString()
+    }
+
+    /** FFmpeg expression in timeline time `t` for one keyframed value; mirrors OverlayClip.poseAt. */
+    private fun anim(o: OverlayClip, v: (OverlayKeyframe) -> Float): String {
+        val k = o.keyframes
+        if (k.isEmpty()) return frac(v(o.poseAt(0)))
+        val expr = StringBuilder(frac(v(k.first())))
+        k.zipWithNext { a, b ->
+            val u = "clip((t-${sec(o.startMs + a.timeMs).let { if (it.startsWith("-")) "($it)" else it }})/${sec(b.timeMs - a.timeMs)},0,1)"
+            expr.append("+(${frac(v(b) - v(a))})*$u*$u*(3-2*$u)")
+        }
+        return expr.toString()
     }
 
     private suspend fun runFfmpeg(

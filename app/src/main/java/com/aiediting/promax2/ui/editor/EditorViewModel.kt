@@ -1,5 +1,10 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import android.media.MediaRecorder
+import android.os.Build
+import java.io.File
+import com.aiediting.promax2.data.OverlayKeyframe
+import com.aiediting.promax2.util.VoiceTools
 import com.aiediting.promax2.data.ClipTransition
 import com.aiediting.promax2.util.ClipRenderer
 import android.app.Application
@@ -162,7 +167,10 @@ if (isPlaying) {
 val t = playerTimelineMs().coerceIn(0L, project.videoDurationMs)
 if (t != playheadMs) playheadMs = t
 }
-audio.sync(project.audioClips, playheadMs, isPlaying)
+val rec = recording
+val vc = currentVideoClip
+player.volume = if (rec || vc?.muted == true) 0f else (vc?.volume ?: 1f).coerceIn(0f, 1f)
+audio.sync(project.audioClips, playheadMs, isPlaying && !rec)
 } catch (e: CancellationException) {
 throw e
 } catch (e: Exception) {
@@ -454,6 +462,7 @@ waveforms[uri] = WaveformExtractor.extract(getApplication(), Uri.parse(uri))
 // =====================================================================================
 private companion object {
 const val MIN_MS = 250L
+const val KEY_SNAP_MS = 100L
 }
 fun split() = tracked("Split applied") { doSplit() }
 private fun doSplit() {
@@ -481,8 +490,8 @@ Track.AUDIO -> {
 val c = project.audioClips.firstOrNull { it.id == sel!!.id } ?: return
 val local = ph - c.startMs
 if (local < MIN_MS || c.durationMs - local < MIN_MS) return say("Move the playhead inside the audio clip")
-val a = c.copy(trimEndMs = c.trimStartMs + local)
-val b = c.copy(id = newId(), startMs = ph, trimStartMs = c.trimStartMs + local)
+val a = c.copy(trimEndMs = c.trimStartMs + local, fadeOutMs = 0)
+val b = c.copy(id = newId(), startMs = ph, trimStartMs = c.trimStartMs + local, fadeInMs = 0)
 change { p -> p.copy(audioClips = p.audioClips.flatMap { if (it.id == c.id) listOf(a, b) else listOf(it) }) }
 selection = Selection(Track.AUDIO, b.id)
 }
@@ -491,7 +500,7 @@ val o = project.overlays.firstOrNull { it.id == sel!!.id } ?: return
 val local = ph - o.startMs
 if (local < MIN_MS || o.durationMs - local < MIN_MS) return say("Move the playhead inside the layer")
 val a = o.copy(durationMs = local)
-val b = o.copy(id = newId(), startMs = ph, durationMs = o.durationMs - local)
+val b = o.copy(id = newId(), startMs = ph, durationMs = o.durationMs - local).shiftKeys(local)
 change { p -> p.copy(overlays = p.overlays.flatMap { if (it.id == o.id) listOf(a, b) else listOf(it) }) }
 selection = Selection(Track.OVERLAY, b.id)
 }
@@ -529,7 +538,8 @@ selection = Selection(Track.AUDIO, copy.id)
 }
 Track.OVERLAY -> {
 val o = project.overlays.firstOrNull { it.id == sel.id } ?: return
-val copy = o.copy(id = newId(), startMs = o.endMs, posY = (o.posY + 0.08f).coerceAtMost(0.95f))
+val copy = o.copy(id = newId(), startMs = o.endMs, posY = (o.posY + 0.08f).coerceAtMost(0.95f),
+    keyframes = o.keyframes.map { it.copy(posY = (it.posY + 0.08f).coerceAtMost(0.95f)) })
 change { p -> p.copy(overlays = p.overlays + copy) }
 selection = Selection(Track.OVERLAY, copy.id)
 }
@@ -584,7 +594,7 @@ Track.OVERLAY -> p.copy(overlays = p.overlays.map { o ->
 if (o.id != id) o
 else if (startSide) {
 val ns = (o.startMs + d).clampSafe(0L, o.endMs - MIN_MS)
-o.copy(startMs = ns, durationMs = o.endMs - ns)
+o.copy(startMs = ns, durationMs = o.endMs - ns).shiftKeys(ns - o.startMs)
 } else o.copy(durationMs = (o.durationMs + d).coerceAtLeast(MIN_MS))
 })
 Track.VIDEO -> p
@@ -638,16 +648,126 @@ val o = newOverlay(OverlayKind.STICKER, emoji, 3000L)
 change { it.copy(overlays = it.overlays + o) }
 selection = Selection(Track.OVERLAY, o.id)
 }
-fun moveOverlay(id: String, dxFrac: Float, dyFrac: Float) {
-change("pos:$id") { p ->
-p.copy(overlays = p.overlays.map {
-if (it.id == id) it.copy(
-posX = (it.posX + dxFrac).coerceIn(0.03f, 0.97f),
-posY = (it.posY + dyFrac).coerceIn(0.03f, 0.97f)
-) else it
-})
+fun moveOverlay(id: String, dxFrac: Float, dyFrac: Float) = transformOverlay(id, dxFrac, dyFrac, 1f, 0f)
+
+private fun localTime(o: OverlayClip) = (playheadMs - o.startMs).coerceIn(0L, o.durationMs)
+
+private fun List<OverlayKeyframe>.upsert(k: OverlayKeyframe) =
+    (filter { abs(it.timeMs - k.timeMs) > KEY_SNAP_MS } + k).sortedBy { it.timeMs }
+
+/** Drag, pinch and twist. On an animated layer this writes a keyframe at the playhead. */
+fun transformOverlay(id: String, dx: Float, dy: Float, zoom: Float, turn: Float) {
+    change("tf:$id") { p ->
+        p.copy(overlays = p.overlays.map { o ->
+            if (o.id != id) return@map o
+            val now = o.poseAt(localTime(o))
+            val next = now.copy(
+                posX = (now.posX + dx).coerceIn(0.03f, 0.97f), posY = (now.posY + dy).coerceIn(0.03f, 0.97f),
+                scale = (now.scale * zoom).coerceIn(0.2f, 3f), rotationDeg = now.rotationDeg + turn
+            )
+            if (o.keyframes.isEmpty()) o.copy(posX = next.posX, posY = next.posY, scale = next.scale, rotationDeg = next.rotationDeg)
+            else o.copy(keyframes = o.keyframes.upsert(next))
+        })
+    }
 }
+
+val hasKeyframeAtPlayhead: Boolean
+    get() = selectedOverlay?.let { o -> o.keyframes.any { abs(it.timeMs - localTime(o)) <= KEY_SNAP_MS } } == true
+
+fun toggleKeyframe() {
+    val o = selectedOverlay ?: return say("Select a text, sticker or overlay first")
+    val t = localTime(o)
+    val had = hasKeyframeAtPlayhead
+    val pose = o.poseAt(t)
+    val keys = if (had) o.keyframes.filter { abs(it.timeMs - t) > KEY_SNAP_MS } else o.keyframes.upsert(pose)
+    val updated = if (keys.isEmpty()) o.copy(keyframes = keys, posX = pose.posX, posY = pose.posY,
+        scale = pose.scale, rotationDeg = pose.rotationDeg) else o.copy(keyframes = keys)
+    change { p -> p.copy(overlays = p.overlays.map { if (it.id == o.id) updated else it }) }
+    announce(if (had) "Keyframe removed" else "Keyframe added")
 }
+
+// ---- Sound -------------------------------------------------------------------------
+
+fun updateAudio(id: String, f: (AudioClip) -> AudioClip) =
+    change("snd:$id") { p -> p.copy(audioClips = p.audioClips.map { if (it.id == id) f(it) else it }) }
+
+fun updateVideoSound(id: String, f: (VideoClip) -> VideoClip) =
+    change("snd:$id") { p -> p.copy(videoClips = p.videoClips.map { if (it.id == id) f(it) else it }) }
+
+val selectedAudioClip: AudioClip?
+    get() = selection?.takeIf { it.track == Track.AUDIO }
+        ?.let { s -> project.audioClips.firstOrNull { it.id == s.id } }
+
+var recording by mutableStateOf(false)
+    private set
+private var recorder: MediaRecorder? = null
+private var recordFile: File? = null
+private var recordStart = 0L
+
+fun startVoiceover() {
+    if (recording) return
+    if (project.videoClips.isEmpty()) return say("Add a video first")
+    pause()
+    if (playheadMs >= project.videoDurationMs - 100) seekTo(0)
+    val app = getApplication<Application>()
+    val file = File(File(app.filesDir, "derived").apply { mkdirs() }, "vo_${System.currentTimeMillis()}.m4a")
+    @Suppress("DEPRECATION")
+    val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else MediaRecorder()
+    val ok = runCatching {
+        r.setAudioSource(MediaRecorder.AudioSource.MIC)
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        r.setAudioSamplingRate(44100)
+        r.setAudioEncodingBitRate(128_000)
+        r.setOutputFile(file.absolutePath)
+        r.prepare()
+        r.start()
+    }.isSuccess
+    if (!ok) {
+        r.release()
+        return say("Couldn't start the microphone")
+    }
+    recorder = r
+    recordFile = file
+    recordStart = playheadMs
+    recording = true
+    play()
+}
+
+fun stopVoiceover() {
+    val r = recorder ?: return
+    val file = recordFile ?: return
+    val ok = runCatching { r.stop() }.isSuccess
+    r.release()
+    recorder = null
+    recording = false
+    pause()
+    if (ok) addSound(file, "Voiceover", recordStart) else say("Recording was too short")
+}
+
+private fun addSound(file: File, name: String, startMs: Long) {
+    val uri = Uri.fromFile(file)
+    val dur = MediaProbe.probe(getApplication<Application>(), uri).durationMs
+    if (dur <= 0) return say("Couldn't read the new audio")
+    val clip = AudioClip(uri = uri.toString(), name = name, startMs = startMs,
+        sourceDurationMs = dur, trimStartMs = 0L, trimEndMs = dur)
+    change { it.copy(audioClips = it.audioClips + clip) }
+    selection = Selection(Track.AUDIO, clip.id)
+    announce("$name added")
+}
+
+fun textToSpeech() {
+    val o = selectedOverlay?.takeIf { it.kind == OverlayKind.TEXT } ?: return say("Select a text layer first")
+    if (busy != null) return
+    viewModelScope.launch {
+        busy = "Creating speech…"
+        val file = runCatching { VoiceTools.speak(getApplication<Application>(), o.label, o.font == 1) }.getOrNull()
+        busy = null
+        if (file == null) say("This phone has no text-to-speech voice for that text")
+        else addSound(file, "Speech", o.startMs)
+    }
+}
+
 // =====================================================================================
 //  Look / project settings
 // =====================================================================================
@@ -1097,6 +1217,7 @@ fun dismissExport() {
 if (exportState !is ExportUi.Running) exportState = ExportUi.Idle
 }
 override fun onCleared() {
+recorder?.let { r -> runCatching { r.stop() }; r.release() }
 runCatching { repo.upsert(project) }
 if (exportState is ExportUi.Running) runCatching { exporter.cancel() }
 runCatching { audio.releaseAll() }
