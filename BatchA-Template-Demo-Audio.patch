@@ -1,0 +1,417 @@
+diff -ruN a/app/src/main/java/com/aiediting/promax2/data/creator/CreatorModels.kt b/app/src/main/java/com/aiediting/promax2/data/creator/CreatorModels.kt
+--- a/app/src/main/java/com/aiediting/promax2/data/creator/CreatorModels.kt	2026-12-22 13:20:31.068211922 +0500
++++ b/app/src/main/java/com/aiediting/promax2/data/creator/CreatorModels.kt	2026-12-22 13:21:03.406703047 +0500
+@@ -2,6 +2,7 @@
+ 
+ import com.aiediting.promax2.data.Adjustments
+ import com.aiediting.promax2.data.AspectRatio
++import com.aiediting.promax2.data.AudioClip
+ import com.aiediting.promax2.data.EffectPreset
+ import com.aiediting.promax2.data.ExportResolution
+ import com.aiediting.promax2.data.FilterPreset
+@@ -12,6 +13,7 @@
+ import com.aiediting.promax2.data.VideoClip
+ import com.aiediting.promax2.data.newId
+ import com.aiediting.promax2.data.toJson
++import com.aiediting.promax2.data.toAudioClip
+ import com.aiediting.promax2.data.toOverlayClip
+ import com.aiediting.promax2.util.MediaProbe
+ import org.json.JSONArray
+@@ -80,7 +82,11 @@
+     /** 0 none, 1 zoom punch, 2 shake: applied at every cut. */
+     val motion: Int = 0,
+     /** Velocity curve (normal -> slow -> slowest -> slow -> normal) on the first video. */
+-    val speedCurve: Boolean = false
++    val speedCurve: Boolean = false,
++    /** Published demo render (MP4 with the creator's audio), played with sound in the template preview. */
++    val demoVideoUrl: String? = null,
++    /** The creator's background music/sound clips, copied into every project made from this template. */
++    val audioClips: List<AudioClip> = emptyList()
+     ) {
+     val durationMs: Long get() = slots.sumOf { it.durationMs }
+     val replaceableCount: Int get() = slots.count { it.replaceable }
+@@ -99,8 +105,9 @@
+     title: String,
+     tags: List<String>,
+     replaceable: List<Boolean>,
+-    creator: CreatorProfile
+-): Template = Template(
++    creator: CreatorProfile,
++    demoVideoUrl: String? = null
++    ): Template = Template(
+     title = title,
+     creatorId = creator.id,
+     creatorName = creator.name,
+@@ -129,8 +136,10 @@
+     },
+     overlays = project.overlays.filter { it.kind != OverlayKind.MEDIA },
+     beatMarkersMs = project.beatMarkersMs,
+-    coverUri = project.videoClips.firstOrNull()?.uri
+-)
++    coverUri = project.videoClips.firstOrNull()?.uri,
++    demoVideoUrl = demoVideoUrl,
++    audioClips = project.audioClips
++    )
+ 
+ /** Maps the user's media into the template's slots and returns a ready-to-edit project. */
+ fun Template.instantiate(media: List<PickedMedia>): Project {
+@@ -149,6 +158,7 @@
+         aiEnhance = aiEnhance,
+         aiDenoise = aiDenoise,
+         beatMarkersMs = beatMarkersMs,
++        audioClips = audioClips.map { it.copy(id = newId()) },
+         smoothSlowMo = speedCurve,
+         motion = motion
+     )
+@@ -238,6 +248,8 @@
+     .put("coverUri", coverUri ?: JSONObject.NULL).put("uses", uses).put("isSample", isSample)
+     .put("previewUrl", previewUrl ?: JSONObject.NULL).put("audioUrl", audioUrl ?: JSONObject.NULL)
+     .put("bpm", bpm).put("motion", motion).put("speedCurve", speedCurve)
++    .put("demoVideoUrl", demoVideoUrl ?: JSONObject.NULL)
++    .put("audioClips", JSONArray().also { a -> audioClips.forEach { a.put(it.toJson()) } })
+ 
+ fun JSONObject.toTemplate(): Template {
+     val tagsArr = optJSONArray("tags") ?: JSONArray()
+@@ -263,6 +275,8 @@
+         beatMarkersMs = (0 until beatsArr.length()).map { beatsArr.getLong(it) },
+         coverUri = strOrNull("coverUri"), uses = optInt("uses"), isSample = optBoolean("isSample"),
+         previewUrl = strOrNull("previewUrl"), audioUrl = strOrNull("audioUrl"),
+-        bpm = optInt("bpm", 120), motion = optInt("motion", 0), speedCurve = optBoolean("speedCurve")
++        bpm = optInt("bpm", 120), motion = optInt("motion", 0), speedCurve = optBoolean("speedCurve"),
++        demoVideoUrl = strOrNull("demoVideoUrl"),
++        audioClips = (optJSONArray("audioClips") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getJSONObject(it).toAudioClip() } }
+     )
+ }
+diff -ruN a/app/src/main/java/com/aiediting/promax2/data/creator/TemplateAssets.kt b/app/src/main/java/com/aiediting/promax2/data/creator/TemplateAssets.kt
+--- a/app/src/main/java/com/aiediting/promax2/data/creator/TemplateAssets.kt	2026-12-22 13:20:31.068160279 +0500
++++ b/app/src/main/java/com/aiediting/promax2/data/creator/TemplateAssets.kt	2026-12-22 13:21:03.407621894 +0500
+@@ -25,9 +25,13 @@
+ 
+     suspend fun addMusic(context: Context, t: Template, p: Project, onStatus: (String) -> Unit): Result =
+         withContext(Dispatchers.IO) {
++            if (p.audioClips.isNotEmpty() && p.audioClips.all { readable(context, it.uri) }) {
++                return@withContext Result(p, null)
++            }
++            val lostCreatorAudio = p.audioClips.isNotEmpty()
+             val dir = File(context.filesDir, "template_audio").apply { mkdirs() }
+             val needSec = (p.videoDurationMs / 1000.0 + 1.0).coerceAtLeast(2.0)
+-            var note: String? = null
++            var note: String? = if (lostCreatorAudio) "The creator's audio isn't available on this device; used a generated beat instead." else null
+             var file: File? = null
+ 
+             if (!t.audioUrl.isNullOrBlank()) {
+@@ -58,6 +62,10 @@
+             Result(p.copy(audioClips = listOf(clip)), note)
+         }
+ 
++    private fun readable(context: Context, uri: String): Boolean = runCatching {
++        context.contentResolver.openInputStream(Uri.parse(uri))?.use { true } ?: false
++    }.getOrDefault(false)
++
+     private fun download(url: String, out: File): File? {
+         if (out.exists() && out.length() > 10_000) return out
+         val c = URL(url).openConnection() as HttpURLConnection
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt	2026-12-22 13:20:31.068873258 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt	2026-12-22 13:21:20.386297375 +0500
+@@ -2,6 +2,7 @@
+ package com.aiediting.promax2.ui.editor
+ import android.app.Application
+ import android.net.Uri
++import java.io.File
+ import android.os.SystemClock
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableFloatStateOf
+@@ -66,6 +67,12 @@
+ data class Done(val uri: Uri) : ExportUi
+ data class Failed(val message: String) : ExportUi
+ }
++sealed interface PublishUi {
++data object Idle : PublishUi
++data class Working(val step: String, val progress: Float) : PublishUi
++data object Done : PublishUi
++data class Failed(val message: String) : PublishUi
++}
+ val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f, 3f, 4f)
+ class EditorViewModel(app: Application, private val projectId: String) : AndroidViewModel(app) {
+ private val repo = ProjectRepository(app)
+@@ -148,6 +155,9 @@
+ private var playlistJob: Job? = null
+ private var saveJob: Job? = null
+ private var exportJob: Job? = null
++private var publishJob: Job? = null
++var publishUi by mutableStateOf<PublishUi>(PublishUi.Idle)
++private set
+ private var scrubAcc = 0f
+ private var accKey = ""
+ private var acc = 0f
+@@ -1024,12 +1034,28 @@
+ //  Template Flex
+ // =====================================================================================
+ /** Publishes the current edit as a template. Creates the creator profile on the spot if needed. */
++/** Progress of "Post as Template": demo render, then upload/save. */
++fun resetPublish() {
++if (publishUi !is PublishUi.Working) publishUi = PublishUi.Idle
++}
++
++fun cancelPublish() {
++publishJob?.cancel()
++runCatching { exporter.cancel() }
++publishUi = PublishUi.Idle
++}
++
+ fun publishTemplate(
+ title: String, tags: List<String>, replaceable: List<Boolean>,
+-newName: String, newUsername: String, onDone: () -> Unit
++newName: String, newUsername: String
+ ) {
+-viewModelScope.launch {
++if (publishUi is PublishUi.Working) return
++if (project.videoClips.isEmpty()) return say("Add a clip before posting")
++pause()
++val snapshot = project
++publishJob = viewModelScope.launch {
+ try {
++publishUi = PublishUi.Working("Preparing…", 0f)
+ val existing = creator
+ val profile = if (existing != null && existing.isCreator) {
+ existing
+@@ -1037,19 +1063,29 @@
+ val name = newName.trim()
+ val user = newUsername.trim().trimStart('@').lowercase()
+ .filter { it.isLetterOrDigit() || it == '.' || it == '_' }
+-if (name.isEmpty() || user.isEmpty()) return@launch say("Enter your creator name and username")
++if (name.isEmpty() || user.isEmpty()) throw IllegalStateException("Enter your creator name and username")
+ val p = (existing ?: CreatorProfile(name = name, username = user))
+ .copy(name = name, username = user, isCreator = true)
+ ServiceLocator.accounts.saveProfile(p)
+ p
+ }
+-ServiceLocator.templates.publish(buildTemplate(project, title.trim(), tags, replaceable, profile))
+-say("Published to Template Flex")
+-onDone()
++val template = buildTemplate(snapshot, title.trim(), tags, replaceable, profile)
++
++// Lightweight 720p demo with the video and audio tracks.
++publishUi = PublishUi.Working("Rendering 720p demo…", 0f)
++val demo = File(getApplication<Application>().filesDir, "template_demos/${template.id}.mp4")
++exporter.export(snapshot.copy(resolution = ExportResolution.P720), demo) { p ->
++publishUi = PublishUi.Working("Rendering 720p demo…", p)
++}.getOrThrow()
++
++publishUi = PublishUi.Working("Publishing…", 1f)
++ServiceLocator.templates.publish(template.copy(demoVideoUrl = Uri.fromFile(demo).toString()))
++publishUi = PublishUi.Done
+ } catch (e: CancellationException) {
++publishUi = PublishUi.Idle
+ throw e
+ } catch (e: Throwable) {
+-say(e.message ?: "Publishing failed")
++publishUi = PublishUi.Failed(e.message?.take(500) ?: "Publishing failed")
+ }
+ }
+ }
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/PublishTemplateDialog.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/PublishTemplateDialog.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/PublishTemplateDialog.kt	2026-12-22 13:20:31.069067218 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/PublishTemplateDialog.kt	2026-12-22 13:21:43.182366840 +0500
+@@ -13,12 +13,14 @@
+ import androidx.compose.material3.AlertDialog
+ import androidx.compose.material3.FilterChip
+ import androidx.compose.material3.FilterChipDefaults
++import androidx.compose.material3.LinearProgressIndicator
+ import androidx.compose.material3.OutlinedTextField
+ import androidx.compose.material3.Switch
+ import androidx.compose.material3.SwitchDefaults
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateListOf
+ import androidx.compose.runtime.mutableStateOf
+@@ -52,10 +54,66 @@
+     val canPublish = title.isNotBlank() && replaceable.any { it } &&
+         (!needsProfile || (name.isNotBlank() && username.isNotBlank()))
+ 
++    val ui = vm.publishUi
++    LaunchedEffect(Unit) { vm.resetPublish() }
++    if (ui !is PublishUi.Idle) {
++        AlertDialog(
++            onDismissRequest = { if (ui !is PublishUi.Working) onDismiss() },
++            containerColor = EditorColors.SurfaceHigh,
++            title = {
++                Text(
++                    when (ui) {
++                        is PublishUi.Working -> "Posting template…"
++                        is PublishUi.Done -> "Published"
++                        else -> "Couldn't publish"
++                    },
++                    color = Color.White
++                )
++            },
++            text = {
++                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                    when (ui) {
++                        is PublishUi.Working -> {
++                            Text(ui.step, color = Color.White, fontSize = 14.sp)
++                            LinearProgressIndicator(
++                                progress = { ui.progress }, color = EditorColors.Cyan,
++                                trackColor = EditorColors.SurfaceHighest, modifier = Modifier.fillMaxWidth()
++                            )
++                            Text("${(ui.progress * 100).toInt()}%  Keep the app open.", color = EditorColors.TextSecondary, fontSize = 12.sp)
++                        }
++                        is PublishUi.Done -> Text(
++                            "Your template and 720p demo (with sound) are in Template Flex. Find it under Templates > Mine.",
++                            color = Color.White, fontSize = 13.sp
++                        )
++                        is PublishUi.Failed -> Text(ui.message, color = Color(0xFFFF8A80), fontSize = 12.sp)
++                        else -> Unit
++                    }
++                }
++            },
++            confirmButton = {
++                when (ui) {
++                    is PublishUi.Done -> TextButton(onClick = { vm.resetPublish(); onDismiss() }) { Text("Done", color = EditorColors.Cyan) }
++                    is PublishUi.Failed -> TextButton(onClick = {
++                        vm.publishTemplate(title, TemplateTags.ALL.filter { it in tags }, replaceable.toList(), name, username)
++                    }) { Text("Retry", color = EditorColors.Cyan) }
++                    else -> Unit
++                }
++            },
++            dismissButton = {
++                when (ui) {
++                    is PublishUi.Working -> TextButton(onClick = { vm.cancelPublish() }) { Text("Cancel", color = Color.White) }
++                    is PublishUi.Failed -> TextButton(onClick = { vm.resetPublish() }) { Text("Edit", color = Color.White) }
++                    else -> Unit
++                }
++            }
++        )
++        return
++    }
++
+     AlertDialog(
+-        onDismissRequest = onDismiss,
+-        containerColor = EditorColors.SurfaceHigh,
+-        title = { Text("Post to Template Flex", color = Color.White) },
++            onDismissRequest = onDismiss,
++            containerColor = EditorColors.SurfaceHigh,
++            title = { Text("Post to Template Flex", color = Color.White) },
+         text = {
+             Column(
+                 Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+@@ -114,7 +172,7 @@
+                     "The package stores clip durations and speeds, filter and adjustments, effect, " +
+                         "${project.overlays.size - skipped} text/sticker layers and ${project.beatMarkersMs.size} beat markers." +
+                         (if (skipped > 0) " $skipped media overlay(s) are not included." else "") +
+-                        " Clips you keep fixed stay on this device until cloud sharing is connected.",
++                        " A 720p demo video with your audio is rendered and attached. Clips you keep fixed stay on this device until cloud sharing is connected.",
+                     color = EditorColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp)
+                 )
+             }
+@@ -123,7 +181,7 @@
+             TextButton(
+                 enabled = canPublish,
+                 onClick = {
+-                    vm.publishTemplate(title, TemplateTags.ALL.filter { it in tags }, replaceable.toList(), name, username, onDismiss)
++                    vm.publishTemplate(title, TemplateTags.ALL.filter { it in tags }, replaceable.toList(), name, username)
+                 }
+             ) { Text("Publish", color = if (canPublish) EditorColors.Cyan else Color(0xFF555555)) }
+         },
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/home/TemplatePreview.kt b/app/src/main/java/com/aiediting/promax2/ui/home/TemplatePreview.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/home/TemplatePreview.kt	2026-12-22 13:20:31.069714798 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/home/TemplatePreview.kt	2026-12-22 13:21:43.182082683 +0500
+@@ -1,4 +1,5 @@
+ package com.aiediting.promax2.ui.home
++import android.view.TextureView
+ import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+@@ -23,7 +24,16 @@
+ import androidx.compose.material3.IconButton
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.viewinterop.AndroidView
++import androidx.media3.common.AudioAttributes
++import androidx.media3.common.MediaItem
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.exoplayer.ExoPlayer
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableLongStateOf
+ import androidx.compose.runtime.remember
+@@ -83,7 +93,9 @@
+ ) {
+ Box(Modifier.fillMaxSize().background(Color.Black)) {
+ Box(Modifier.align(Alignment.Center).aspectRatio(t.aspect.ratio)) {
+-DemoStage(t)
++val demo = t.demoVideoUrl
++var videoFailed by remember(t.id) { mutableStateOf(false) }
++if (demo != null && !videoFailed) DemoVideo(demo) { videoFailed = true } else DemoStage(t)
+ }
+ Box(
+ Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(300.dp)
+@@ -126,6 +138,37 @@
+ }
+ }
+ }
++/** The published demo render, looping with sound. [onError] switches the dialog to the animated fallback. */
++@Composable
++private fun DemoVideo(url: String, onError: () -> Unit) {
++val context = LocalContext.current
++val player = remember(url) {
++ExoPlayer.Builder(context).build().apply {
++setAudioAttributes(AudioAttributes.DEFAULT, true)
++repeatMode = Player.REPEAT_MODE_ALL
++volume = 1f
++setMediaItem(MediaItem.fromUri(url))
++prepare()
++playWhenReady = true
++}
++}
++DisposableEffect(player) {
++val l = object : Player.Listener {
++override fun onPlayerError(error: PlaybackException) { onError() }
++}
++player.addListener(l)
++onDispose {
++player.removeListener(l)
++player.release()
++}
++}
++AndroidView(
++factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
++onRelease = { tv -> player.clearVideoTextureView(tv) },
++modifier = Modifier.fillMaxSize()
++)
++}
++
+ private fun slotIndexAt(t: Template, ms: Long): Int {
+ var acc = 0L
+ t.slots.forEachIndexed { i, s ->
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/home/TemplatesScreen.kt b/app/src/main/java/com/aiediting/promax2/ui/home/TemplatesScreen.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/home/TemplatesScreen.kt	2026-12-22 13:20:31.069494544 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/home/TemplatesScreen.kt	2026-12-22 13:21:43.181688167 +0500
+@@ -138,8 +138,8 @@
+         val current = list.getOrNull(pager.currentPage)
+ 
+         // Autoplay: whichever card is on screen plays its preview.
+-        LaunchedEffect(current?.id, current?.previewUrl) {
+-            val url = current?.previewUrl
++        LaunchedEffect(current?.id, current?.previewUrl, current?.demoVideoUrl) {
++            val url = current?.previewUrl ?: current?.demoVideoUrl
+             if (url == null) {
+                 player.stop()
+                 player.clearMediaItems()
+@@ -232,7 +232,7 @@
+             .clip(RoundedCornerShape(20.dp))
+             .background(Brush.verticalGradient(listOf(from, to)))
+     ) {
+-        if (active && t.previewUrl != null) {
++        if (active && (t.previewUrl != null || t.demoVideoUrl != null)) {
+             AndroidView(
+                 factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
+                 onRelease = { tv -> player.clearVideoTextureView(tv) },
