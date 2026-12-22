@@ -1,5 +1,7 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import com.aiediting.promax2.data.ClipTransition
+import com.aiediting.promax2.util.ClipRenderer
 import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
@@ -466,7 +468,7 @@ return say("Move the playhead inside the clip to split it")
 }
 val cut = clip.trimStartMs + (local * clip.speed).toLong()
 val a = clip.copy(trimEndMs = cut)
-val b = clip.copy(id = newId(), trimStartMs = cut)
+val b = clip.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE)
 change { p ->
 p.copy(videoClips = p.videoClips.toMutableList().also {
 it[idx] = a
@@ -658,6 +660,77 @@ delay(1600)
 if (toolFx?.id == id) toolFx = null
 }
 }
+private fun editClip(label: String, f: (VideoClip) -> VideoClip) {
+    val t = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
+    change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == t.id) f(it) else it }) }
+    selection = Selection(Track.VIDEO, t.id)
+    announce(label)
+}
+
+fun rotateClip() = editClip("Rotated") { it.copy(rotationDeg = (it.rotationDeg + 90) % 360) }
+fun mirrorClip() = editClip("Mirrored") { it.copy(mirrorH = !it.mirrorH) }
+
+fun setTransition(t: ClipTransition) {
+    editClip("Transition: ${t.label}") { it.copy(transition = t) }
+    val i = project.videoClips.indexOfFirst { it.id == selection?.id }
+    if (i >= 0 && t != ClipTransition.NONE) { seekTo(offsetOf(i)); play() }
+}
+
+fun reverseClip() {
+    val t = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
+    if (t.isImage) return say("Reverse needs a video clip")
+    if (t.sourceSpanMs > 60_000) return say("Trim to 60 s or less first")
+    if (busy != null) return
+    pause()
+    viewModelScope.launch {
+        busy = "Reversing…"
+        val r = runCatching {
+            withContext(Dispatchers.IO) {
+                val f = ClipRenderer.reverse(getApplication<Application>(), t)
+                val uri = Uri.fromFile(f)
+                f to MediaProbe.probe(getApplication<Application>(), uri).durationMs
+            }
+        }
+        busy = null
+        val (file, dur) = r.getOrNull() ?: return@launch say("Couldn't reverse this clip")
+        if (dur <= 0) return@launch say("Couldn't reverse this clip")
+        change { p -> p.copy(videoClips = p.videoClips.map {
+            if (it.id != t.id) it else it.copy(uri = Uri.fromFile(file).toString(),
+                sourceDurationMs = dur, trimStartMs = 0, trimEndMs = dur)
+        }) }
+        announce("Reversed")
+    }
+}
+
+fun freezeFrame() {
+    val (i, c) = clipAt(playheadMs) ?: return say("Add a clip first")
+    if (c.isImage) return say("Freeze needs a video clip")
+    if (busy != null) return
+    pause()
+    val local = (playheadMs - offsetOf(i)).coerceIn(0L, c.durationMs)
+    val cut = (c.trimStartMs + (local * c.speed).toLong()).coerceAtMost(c.trimEndMs - 1)
+    viewModelScope.launch {
+        busy = "Freezing frame…"
+        val file = runCatching {
+            withContext(Dispatchers.IO) { ClipRenderer.freezeFrame(getApplication<Application>(), c, cut) }
+        }.getOrNull()
+        busy = null
+        if (file == null) return@launch say("Couldn't grab that frame")
+        val still = VideoClip(uri = Uri.fromFile(file).toString(), name = "Freeze", isImage = true,
+            sourceDurationMs = MediaProbe.MAX_IMAGE_DURATION_MS, trimStartMs = 0, trimEndMs = 2000,
+            rotationDeg = c.rotationDeg, mirrorH = c.mirrorH)
+        val parts = when {
+            local < MIN_MS -> listOf(still, c)
+            c.durationMs - local < MIN_MS -> listOf(c, still)
+            else -> listOf(c.copy(trimEndMs = cut), still,
+                c.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE))
+        }
+        change { p -> p.copy(videoClips = p.videoClips.flatMap { if (it.id == c.id) parts else listOf(it) }) }
+        selection = Selection(Track.VIDEO, still.id)
+        announce("Freeze frame added")
+    }
+}
+
 private inline fun tracked(label: String, block: () -> Unit) {
 val before = project
 block()
@@ -770,6 +843,7 @@ fun smoothSlowMo() {
     val speeds = floatArrayOf(1f, 0.6f, 0.25f, 0.6f, 1f)
     val parts = speeds.indices.map { i ->
         target.copy(
+transition = if (i == 0) target.transition else ClipTransition.NONE,
             id = newId(),
             trimStartMs = target.trimStartMs + (span * cuts[i]).toLong(),
             trimEndMs = if (i == speeds.lastIndex) target.trimEndMs else target.trimStartMs + (span * cuts[i + 1]).toLong(),
@@ -1036,4 +1110,3 @@ override fun <T : ViewModel> create(modelClass: Class<T>): T = EditorViewModel(a
 }
 /** Like coerceIn, but never throws when the range is empty (returns the lower bound). */
 private fun Long.clampSafe(lo: Long, hi: Long): Long = if (hi < lo) lo else coerceIn(lo, hi)
-

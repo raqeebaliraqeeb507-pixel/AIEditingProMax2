@@ -1,5 +1,6 @@
 package com.aiediting.promax2.export
 
+import com.aiediting.promax2.data.ClipTransition
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -162,16 +163,48 @@ class ExportEngine(context: Context) {
             val interp = if (project.smoothSlowMo && !clip.isImage && clip.speed < 1f) {
                 "minterpolate=fps=$fps:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:vsbmc=1,"
             } else ""
-            val fadeLen = minOf(0.22, clip.durationMs / 3000.0)
-            val fade = if (project.transitions && clip.durationMs >= 900L) {
-                val fd = String.format(Locale.US, "%.3f", fadeLen)
-                val fo = String.format(Locale.US, "%.3f", clip.durationMs / 1000.0 - fadeLen)
-                ",fade=t=in:st=0:d=$fd,fade=t=out:st=$fo:d=$fd"
-            } else ""
-            graph += "[$idx:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
-                "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
-                "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
-                "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fade[v$i]"
+            val next = project.videoClips.getOrNull(i + 1)?.transition
+val feedsNext = next?.xfade != null
+val fadeLen = minOf(0.22, clip.durationMs / 3000.0)
+val globalFade = project.transitions && clip.durationMs >= 900L
+val fd = String.format(Locale.US, "%.3f", fadeLen)
+val fo = String.format(Locale.US, "%.3f", clip.durationMs / 1000.0 - fadeLen)
+val fadeIn = if (globalFade && clip.transition == ClipTransition.NONE) ",fade=t=in:st=0:d=$fd" else ""
+val fadeOut = if (globalFade && !feedsNext) ",fade=t=out:st=$fo:d=$fd" else ""
+val orient = (if (clip.mirrorH) "hflip," else "") + when (clip.rotationDeg) {
+    90 -> "transpose=1,"
+    180 -> "hflip,vflip,"
+    270 -> "transpose=2,"
+    else -> ""
+}
+graph += "[$idx:v]${orient}scale=$w:$h:force_original_aspect_ratio=decrease," +
+    "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
+    "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
+    "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fadeIn$fadeOut," +
+    "fps=$fps,settb=AVTB,format=yuv420p,setsar=1[b$i]"
+val d = sec(clip.transitionMs)
+val out = if (feedsNext) "[o$i]" else "[v$i]"
+when (clip.transition) {
+    ClipTransition.NONE -> graph += "[b$i]null$out"
+    ClipTransition.FADE -> graph += "[b$i]fade=t=in:st=0:d=$d$out"
+    ClipTransition.ZOOM_IN -> {
+        val k = "(0.6+0.4*min(t/$d\\,1))"
+        graph += "[b$i]scale=w='2*trunc($w*$k/2)':h='2*trunc($h*$k/2)':eval=frame[z$i]"
+        graph += "color=c=black:s=${w}x$h:r=$fps:d=$dur[zb$i]"
+        graph += "[zb$i][z$i]overlay=x=(W-w)/2:y=(H-h)/2:eval=frame:shortest=1,format=yuv420p,settb=AVTB$out"
+    }
+    ClipTransition.DISSOLVE, ClipTransition.WIPE_LEFT -> {
+        graph += if (i == 0) {
+            "color=c=black:s=${w}x$h:r=$fps:d=$d,format=yuv420p,setsar=1,settb=AVTB[tl$i]"
+        } else {
+            val from = sec((project.videoClips[i - 1].durationMs - 100).coerceAtLeast(0))
+            "[t${i - 1}]trim=start=$from,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=$d," +
+                "trim=duration=$d,fps=$fps,settb=AVTB[tl$i]"
+        }
+        graph += "[tl$i][b$i]xfade=transition=${clip.transition.xfade}:duration=$d:offset=0$out"
+    }
+}
+if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             graph += if (!clip.isImage && hasAudioTrack(Uri.parse(clip.uri))) {
                 "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
                     atempoChain(clip.speed) +

@@ -1,4 +1,6 @@
 package com.aiediting.promax2.ui.editor
+import androidx.compose.material.icons.filled.*
+import com.aiediting.promax2.data.ClipTransition
 import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
@@ -598,6 +600,21 @@ Icons.Filled.AspectRatio,
 "Ratio ${vm.project.aspect.label}"
 ) { vm.toggleAspect() }
 }
+item { ToolButton(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() } }
+item { ToolButton(Icons.Filled.Flip, "Mirror") { vm.mirrorClip() } }
+item { ToolButton(Icons.Filled.FastRewind, "Reverse") { vm.reverseClip() } }
+item { ToolButton(Icons.Filled.AcUnit, "Freeze") { vm.freezeFrame() } }
+item {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ToolButton(Icons.Filled.Animation, "Transition") { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ClipTransition.values().forEach { t ->
+                DropdownMenuItem(text = { Text(t.label) }, onClick = { open = false; vm.setTransition(t) })
+            }
+        }
+    }
+}
 item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }
 }
 }
@@ -906,4 +923,3 @@ is Activity -> this
 is ContextWrapper -> baseContext.findActivity()
 else -> null
 }
-

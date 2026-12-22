@@ -11,6 +11,7 @@ object SpeedRamp {
         if (c.isImage || c.speed != 1f || span < 1500L) return listOf(c)
         return SPEEDS.indices.map { i ->
             c.copy(
+transition = if (i == 0) c.transition else ClipTransition.NONE,
                 id = newId(),
                 trimStartMs = c.trimStartMs + (span * CUTS[i]).toLong(),
                 trimEndMs = if (i == SPEEDS.lastIndex) c.trimEndMs else c.trimStartMs + (span * CUTS[i + 1]).toLong(),

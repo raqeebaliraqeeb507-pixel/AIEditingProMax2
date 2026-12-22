@@ -1,5 +1,12 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
+import com.aiediting.promax2.data.ClipTransition
+import com.aiediting.promax2.data.VideoClip
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.view.TextureView
@@ -99,41 +106,75 @@ modifier
 val canvasW = constraints.maxWidth.toFloat()
 val canvasH = constraints.maxHeight.toFloat()
 val current = clip
+val progress by remember {
+    derivedStateOf {
+        val c = vm.currentVideoClip
+        val i = vm.project.videoClips.indexOfFirst { it.id == c?.id }
+        if (c == null || i < 0 || c.transition == ClipTransition.NONE) 1f
+        else ((vm.playheadMs - vm.videoOffsets[i]).toFloat() / c.transitionMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+    }
+}
+val kind = current?.transition ?: ClipTransition.NONE
 Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx }) {
-if (current == null) {
-Text(
-"Tap + to add video or photos",
-color = EditorColors.TextSecondary,
-modifier = Modifier.align(Alignment.Center)
-)
-} else if (current.isImage) {
-AsyncImage(
-model = current.uri,
-contentDescription = null,
-contentScale = ContentScale.Fit,
-colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
-modifier = Modifier.fillMaxSize()
-)
-} else {
-AndroidView(
-factory = { ctx ->
-TextureView(ctx).also { vm.player.setVideoTextureView(it) }
-},
-update = { tv ->
-// Only touch the layer when the look really changed.
-val marker: Any = paint ?: NoPaint
-if (tv.tag !== marker) {
-tv.tag = marker
-if (paint == null) tv.setLayerType(View.LAYER_TYPE_NONE, null)
-else tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-}
-},
-onRelease = { tv -> vm.player.clearVideoTextureView(tv) },
-modifier = Modifier
-.align(Alignment.Center)
-.aspectRatio(vm.videoAspect)
-)
-}
+    if (current == null) {
+        Text("Tap + to add video or photos", color = EditorColors.TextSecondary,
+            modifier = Modifier.align(Alignment.Center))
+    } else {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val s = if (kind == ClipTransition.ZOOM_IN) 0.6f + 0.4f * progress else 1f
+            scaleX = s; scaleY = s
+        }) {
+            Oriented(current, canvasW, canvasH) {
+                if (current.isImage) {
+                    AsyncImage(model = current.uri, contentDescription = null, contentScale = ContentScale.Fit,
+                        colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
+                        modifier = Modifier.fillMaxSize())
+                } else {
+                    AndroidView(
+                        factory = { ctx -> TextureView(ctx).also { vm.player.setVideoTextureView(it) } },
+                        update = { tv ->
+                            val marker: Any = paint ?: NoPaint
+                            if (tv.tag !== marker) {
+                                tv.tag = marker
+                                if (paint == null) tv.setLayerType(View.LAYER_TYPE_NONE, null)
+                                else tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                            }
+                        },
+                        onRelease = { tv -> vm.player.clearVideoTextureView(tv) },
+                        modifier = Modifier.align(Alignment.Center).aspectRatio(vm.videoAspect)
+                    )
+                }
+            }
+        }
+        if (progress < 1f) {
+            val prev = project.videoClips.getOrNull(project.videoClips.indexOfFirst { it.id == current.id } - 1)
+            when (kind) {
+                ClipTransition.FADE ->
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - progress)))
+                ClipTransition.DISSOLVE, ClipTransition.WIPE_LEFT -> Box(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = if (kind == ClipTransition.DISSOLVE) 1f - progress else 1f }
+                        .drawWithContent {
+                            val right = if (kind == ClipTransition.WIPE_LEFT) size.width * (1f - progress) else size.width
+                            clipRect(right = right) { this@drawWithContent.drawContent() }
+                        }
+                        .background(Color.Black)
+                ) {
+                    if (prev != null) Oriented(prev, canvasW, canvasH) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                .data(prev.uri)
+                                .apply { if (!prev.isImage) videoFrameMillis((prev.trimEndMs - 100).coerceAtLeast(0)) }
+                                .build(),
+                            contentDescription = null, contentScale = ContentScale.Fit,
+                            colorFilter = matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
+                            modifier = Modifier.fillMaxSize())
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
 }
 // Effects that are drawn on top of the picture.
 if (project.effect == EffectPreset.VIGNETTE) {
@@ -315,3 +356,15 @@ modifier = Modifier
 }
 }
 
+@Composable
+private fun Oriented(c: VideoClip, w: Float, h: Float, content: @Composable BoxScope.() -> Unit) {
+    val d = LocalDensity.current
+    val side = c.rotationDeg % 180 != 0
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            (if (side) with(d) { Modifier.requiredSize(h.toDp(), w.toDp()) } else Modifier.fillMaxSize())
+                .graphicsLayer { rotationZ = c.rotationDeg.toFloat(); scaleX = if (c.mirrorH) -1f else 1f },
+            content = content
+        )
+    }
+}

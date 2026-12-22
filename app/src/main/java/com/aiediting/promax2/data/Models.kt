@@ -53,6 +53,10 @@ data class Adjustments(
     val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f
 }
 
+enum class ClipTransition(val label: String, val xfade: String? = null) {
+    NONE("None"), FADE("Fade"), DISSOLVE("Dissolve", "fade"), WIPE_LEFT("Wipe left", "wipeleft"), ZOOM_IN("Zoom in")
+}
+
 /** A clip on the main video track (a video, or a still image shown for [durationMs]). */
 data class VideoClip(
     val id: String = newId(),
@@ -62,8 +66,12 @@ data class VideoClip(
     val sourceDurationMs: Long,
     val trimStartMs: Long,
     val trimEndMs: Long,
-    val speed: Float = 1f
+    val speed: Float = 1f,
+    val transition: ClipTransition = ClipTransition.NONE,
+    val rotationDeg: Int = 0,
+    val mirrorH: Boolean = false
 ) {
+    val transitionMs: Long get() = minOf(500L, durationMs / 2)
     /** Length of the trimmed source section, before speed is applied. */
     val sourceSpanMs: Long get() = trimEndMs - trimStartMs
 

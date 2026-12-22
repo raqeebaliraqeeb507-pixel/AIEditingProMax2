@@ -16,7 +16,8 @@ dir: File, pattern: String, fps: Int, durationSec: Double, out: File, onProgress
 ): File {
 val common = listOf(
 "-y", "-framerate", fps.toString(), "-i", File(dir, pattern).absolutePath,
-"-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+"-f", "lavfi", "-t", String.format(Locale.US, "%.3f", durationSec), "-i", "anullsrc=r=44100:cl=stereo",
+"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
 "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "128k", "-shortest",
 "-movflags", "+faststart"
 )
@@ -29,7 +30,10 @@ if (ReturnCode.isCancel(session.returnCode)) throw CancellationException("Cancel
 if (!ReturnCode.isSuccess(session.returnCode)) {
 throw IllegalStateException(
 String.format(Locale.US, "FFmpeg failed (code %s).\n", session.returnCode) +
-session.allLogsAsString.orEmpty().takeLast(1200)
+session.allLogsAsString.orEmpty().let { log ->
+    log.lineSequence().filter { l -> listOf("Error", "Invalid", "failed").any { l.contains(it, true) } }
+        .toList().takeLast(15).joinToString("\n").ifBlank { log.takeLast(1200) }
+}
 )
 }
 }
@@ -46,4 +50,3 @@ null,
 cont.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
 }
 }
-

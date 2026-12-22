@@ -11,12 +11,15 @@ fun VideoClip.toJson(): JSONObject = JSONObject()
     .put("sourceDurationMs", sourceDurationMs)
     .put("trimStartMs", trimStartMs).put("trimEndMs", trimEndMs)
     .put("speed", speed.toDouble())
+    .put("transition", transition.name).put("rotationDeg", rotationDeg).put("mirrorH", mirrorH)
 
 fun JSONObject.toVideoClip() = VideoClip(
     id = getString("id"), uri = getString("uri"), name = getString("name"),
     isImage = getBoolean("isImage"), sourceDurationMs = getLong("sourceDurationMs"),
     trimStartMs = getLong("trimStartMs"), trimEndMs = getLong("trimEndMs"),
-    speed = optDouble("speed", 1.0).toFloat()
+    speed = optDouble("speed", 1.0).toFloat(),
+    transition = enumOr("transition", ClipTransition.NONE),
+    rotationDeg = optInt("rotationDeg", 0), mirrorH = optBoolean("mirrorH", false)
 )
 
 fun AudioClip.toJson(): JSONObject = JSONObject()
