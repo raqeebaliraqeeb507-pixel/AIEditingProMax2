@@ -1,0 +1,645 @@
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ai/MagicEdit.kt b/app/src/main/java/com/aiediting/promax2/ai/MagicEdit.kt
+--- a/app/src/main/java/com/aiediting/promax2/ai/MagicEdit.kt	2026-12-22 11:52:12.673846075 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ai/MagicEdit.kt	2026-12-22 11:54:01.872192934 +0500
+@@ -6,6 +6,7 @@
+ import com.aiediting.promax2.data.AudioClip
+ import com.aiediting.promax2.data.FilterPreset
+ import com.aiediting.promax2.data.Project
++import com.aiediting.promax2.data.TransitionPreset
+ import com.aiediting.promax2.data.VideoClip
+ import com.aiediting.promax2.data.newId
+ import com.aiediting.promax2.util.WaveformExtractor
+@@ -96,12 +97,14 @@
+         val look = if (project.filter == FilterPreset.NONE) FilterPreset.VIVID else project.filter
+         val adj = if (project.adjustments.isNeutral) Adjustments(0.02f, 1.08f, 1.15f) else project.adjustments
+         return project.copy(
+-            videoClips = out,
++            videoClips = out.mapIndexed { i, c ->
++                if (i < out.lastIndex) c.copy(transition = TransitionPreset.FADE, transitionMs = 350L) else c
++            },
+             filter = look,
+             adjustments = adj,
+             aiEnhance = true,
+             aiDenoise = true,
+-            transitions = true,
++            transitions = false,
+             beatMarkersMs = beats.filter { it <= t }
+         )
+     }
+diff -ruN a/app/src/main/java/com/aiediting/promax2/data/Models.kt b/app/src/main/java/com/aiediting/promax2/data/Models.kt
+--- a/app/src/main/java/com/aiediting/promax2/data/Models.kt	2026-12-22 11:52:12.668681384 +0500
++++ b/app/src/main/java/com/aiediting/promax2/data/Models.kt	2026-12-22 11:53:23.702539875 +0500
+@@ -53,6 +53,24 @@
+     val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f
+ }
+ 
++/** Transition between a main-track clip and the next one. [xfade] is the FFmpeg `xfade` transition name. */
++enum class TransitionPreset(val label: String, val xfade: String) {
++    NONE("None", ""),
++    FADE("Fade", "fade"),
++    DISSOLVE("Dissolve", "dissolve"),
++    WIPE_LEFT("Wipe left", "wipeleft"),
++    ZOOM_IN("Zoom in", "zoomin")
++}
++
++/** Speed-curve presets: (fraction of the clip's source, speed) pieces played in order. */
++enum class SpeedCurve(val label: String, val pieces: List<Pair<Float, Float>>) {
++    FLAT("Flat", emptyList()),
++    MONTAGE("Montage", listOf(0.2f to 1f, 0.2f to 0.5f, 0.2f to 1.5f, 0.2f to 0.5f, 0.2f to 1f)),
++    HERO("Hero", listOf(0.2f to 1f, 0.2f to 0.6f, 0.2f to 0.25f, 0.2f to 0.6f, 0.2f to 1f)),
++    BULLET("Bullet", listOf(0.25f to 1.5f, 0.5f to 0.2f, 0.25f to 1.5f)),
++    JUMP_CUT("Jump cut", listOf(0.25f to 1f, 0.25f to 3f, 0.25f to 1f, 0.25f to 3f))
++}
++
+ /** A clip on the main video track (a video, or a still image shown for [durationMs]). */
+ data class VideoClip(
+     val id: String = newId(),
+@@ -62,8 +80,14 @@
+     val sourceDurationMs: Long,
+     val trimStartMs: Long,
+     val trimEndMs: Long,
+-    val speed: Float = 1f
+-) {
++    val speed: Float = 1f,
++    /** Transition played between this clip and the next one (ignored on the last clip). */
++    val transition: TransitionPreset = TransitionPreset.NONE,
++    val transitionMs: Long = 500L,
++    /** Speed curve this clip is part of; pieces of one curve share [curveGroup]. */
++    val curve: SpeedCurve = SpeedCurve.FLAT,
++    val curveGroup: String? = null
++    ) {
+     /** Length of the trimmed source section, before speed is applied. */
+     val sourceSpanMs: Long get() = trimEndMs - trimStartMs
+ 
+@@ -136,6 +160,15 @@
+     /** Length of the main video track. */
+     val videoDurationMs: Long get() = videoClips.sumOf { it.durationMs }
+ 
++    /** Length of the transition after clip [index] (0 = none). Capped so it fits inside both neighbouring clips. */
++    fun transitionMsAt(index: Int): Long {
++        val a = videoClips.getOrNull(index) ?: return 0L
++        val b = videoClips.getOrNull(index + 1) ?: return 0L
++        if (a.transition == TransitionPreset.NONE) return 0L
++        val cap = minOf(a.durationMs, b.durationMs) / 2
++        return if (cap < 120L) 0L else a.transitionMs.coerceIn(120L, cap)
++    }
++
+     /** Length of the whole timeline (longest of all tracks). */
+     val totalDurationMs: Long
+         get() = maxOf(
+diff -ruN a/app/src/main/java/com/aiediting/promax2/data/ProjectJson.kt b/app/src/main/java/com/aiediting/promax2/data/ProjectJson.kt
+--- a/app/src/main/java/com/aiediting/promax2/data/ProjectJson.kt	2026-12-22 11:52:12.669057356 +0500
++++ b/app/src/main/java/com/aiediting/promax2/data/ProjectJson.kt	2026-12-22 11:53:47.988761112 +0500
+@@ -11,13 +11,19 @@
+     .put("sourceDurationMs", sourceDurationMs)
+     .put("trimStartMs", trimStartMs).put("trimEndMs", trimEndMs)
+     .put("speed", speed.toDouble())
++    .put("transition", transition.name).put("transitionMs", transitionMs)
++    .put("curve", curve.name).put("curveGroup", curveGroup ?: JSONObject.NULL)
+ 
+ fun JSONObject.toVideoClip() = VideoClip(
+     id = getString("id"), uri = getString("uri"), name = getString("name"),
+     isImage = getBoolean("isImage"), sourceDurationMs = getLong("sourceDurationMs"),
+     trimStartMs = getLong("trimStartMs"), trimEndMs = getLong("trimEndMs"),
+-    speed = optDouble("speed", 1.0).toFloat()
+-)
++    speed = optDouble("speed", 1.0).toFloat(),
++    transition = enumOr("transition", TransitionPreset.NONE),
++    transitionMs = optLong("transitionMs", 500L),
++    curve = enumOr("curve", SpeedCurve.FLAT),
++    curveGroup = if (!has("curveGroup") || isNull("curveGroup")) null else getString("curveGroup")
++    )
+ 
+ fun AudioClip.toJson(): JSONObject = JSONObject()
+     .put("id", id).put("uri", uri).put("name", name).put("startMs", startMs)
+diff -ruN a/app/src/main/java/com/aiediting/promax2/data/SpeedRamp.kt b/app/src/main/java/com/aiediting/promax2/data/SpeedRamp.kt
+--- a/app/src/main/java/com/aiediting/promax2/data/SpeedRamp.kt	2026-12-22 11:52:12.669250319 +0500
++++ b/app/src/main/java/com/aiediting/promax2/data/SpeedRamp.kt	2026-12-22 11:53:47.994615996 +0500
+@@ -1,28 +1,72 @@
+ package com.aiediting.promax2.data
+ 
+-/** The "velocity curve": normal -> slow -> slowest -> slow -> normal, built from five consecutive pieces. */
++/** Speed curves: a clip is cut into consecutive pieces, each with its own speed. */
+ object SpeedRamp {
+-    private val CUTS = doubleArrayOf(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+-    private val SPEEDS = floatArrayOf(1f, 0.6f, 0.25f, 0.6f, 1f)
++    const val MIN_SPAN_MS = 1500L
+ 
+-    /** Splits [c] into the ramp, or returns it unchanged when it is a photo, already re-timed or too short. */
+-    fun split(c: VideoClip): List<VideoClip> {
++    /** Old "velocity curve" used by templates and Pro FX: the HERO curve. */
++    fun split(c: VideoClip): List<VideoClip> = pieces(c, SpeedCurve.HERO, newId()) ?: listOf(c)
++
++    fun applyToFirstVideo(clips: List<VideoClip>): List<VideoClip> {
++        val i = clips.indexOfFirst { !it.isImage && it.speed == 1f && it.curveGroup == null && it.sourceSpanMs >= MIN_SPAN_MS }
++        if (i < 0) return clips
++        return clips.take(i) + split(clips[i]) + clips.drop(i + 1)
++    }
++
++    private fun pieces(c: VideoClip, curve: SpeedCurve, group: String): List<VideoClip>? {
++        if (c.isImage || curve.pieces.isEmpty() || c.sourceSpanMs < MIN_SPAN_MS) return null
+         val span = c.sourceSpanMs
+-        if (c.isImage || c.speed != 1f || span < 1500L) return listOf(c)
+-        return SPEEDS.indices.map { i ->
++        var acc = 0f
++        return curve.pieces.mapIndexed { i, (frac, speed) ->
++            val from = c.trimStartMs + (span * acc).toLong()
++            acc += frac
++            val last = i == curve.pieces.lastIndex
+             c.copy(
+-                id = newId(),
+-                trimStartMs = c.trimStartMs + (span * CUTS[i]).toLong(),
+-                trimEndMs = if (i == SPEEDS.lastIndex) c.trimEndMs else c.trimStartMs + (span * CUTS[i + 1]).toLong(),
+-                speed = SPEEDS[i]
++                id = if (i == 0) c.id else newId(),
++                trimStartMs = from,
++                trimEndMs = if (last) c.trimEndMs else c.trimStartMs + (span * acc).toLong(),
++                speed = speed,
++                // A transition belongs to the boundary after the clip, so only the last piece keeps it.
++                transition = if (last) c.transition else TransitionPreset.NONE,
++                curve = curve,
++                curveGroup = group
+             )
+         }
+     }
+ 
+-    /** Applies the ramp to the first clip that can take it. */
+-    fun applyToFirstVideo(clips: List<VideoClip>): List<VideoClip> {
+-        val i = clips.indexOfFirst { !it.isImage && it.speed == 1f && it.sourceSpanMs >= 1500L }
+-        if (i < 0) return clips
+-        return clips.take(i) + split(clips[i]) + clips.drop(i + 1)
++    /**
++     * Applies [curve] to the clip [targetId] (merging any earlier curve pieces back first).
++     * FLAT restores one clip at 1x. Returns null when the clip can't take a curve (photo or too short).
++     */
++    fun applyCurve(clips: List<VideoClip>, targetId: String, curve: SpeedCurve): List<VideoClip>? {
++        val target = clips.firstOrNull { it.id == targetId } ?: return null
++        if (target.isImage) return null
++        val merged = merge(clips, target)
++        val base = merged.first { it.id == (target.curveGroup?.let { g -> clips.first { c -> c.curveGroup == g }.id } ?: target.id) }
++        if (curve == SpeedCurve.FLAT) {
++            return merged.map { if (it.id == base.id) it.copy(speed = 1f, curve = SpeedCurve.FLAT, curveGroup = null) else it }
++        }
++        val parts = pieces(base.copy(speed = 1f), curve, newId()) ?: return null
++        return merged.flatMap { if (it.id == base.id) parts else listOf(it) }
++    }
++
++    /** Joins all pieces of [target]'s curve group into its first piece. */
++    private fun merge(clips: List<VideoClip>, target: VideoClip): List<VideoClip> {
++        val g = target.curveGroup ?: return clips
++        val group = clips.filter { it.curveGroup == g }
++        if (group.size < 2) return clips.map { if (it.curveGroup == g) it.copy(curveGroup = null, curve = SpeedCurve.FLAT, speed = 1f) else it }
++        val first = group.first()
++        val last = group.last()
++        val whole = first.copy(
++            trimEndMs = last.trimEndMs, speed = 1f, transition = last.transition,
++            transitionMs = last.transitionMs, curve = SpeedCurve.FLAT, curveGroup = null
++        )
++        return clips.mapNotNull { c ->
++            when {
++                c.id == first.id -> whole
++                c.curveGroup == g -> null
++                else -> c
++            }
++        }
+     }
+ }
+diff -ruN a/app/src/main/java/com/aiediting/promax2/export/ExportEngine.kt b/app/src/main/java/com/aiediting/promax2/export/ExportEngine.kt
+--- a/app/src/main/java/com/aiediting/promax2/export/ExportEngine.kt	2026-12-22 11:52:12.668419438 +0500
++++ b/app/src/main/java/com/aiediting/promax2/export/ExportEngine.kt	2026-12-22 11:54:33.376514200 +0500
+@@ -55,7 +55,29 @@
+     }
+ 
+     /** Returns the Uri of the finished file in the gallery. [onProgress] is called with 0..1. */
+-    suspend fun export(project: Project, saveTo: File? = null, onProgress: (Float) -> Unit): Result<Uri> =
++    suspend fun export(project: Project, saveTo: File? = null, onProgress: (Float) -> Unit): Result<Uri> {
++        val first = exportOnce(project, saveTo, onProgress)
++        val slowed = project.smoothSlowMo && project.videoClips.any { !it.isImage && it.speed < 1f }
++        // If the optical-flow filter graph is what failed, render again without it rather than losing the export.
++        if (first.isFailure && first.exceptionOrNull() !is CancellationException && slowed) {
++            return exportOnce(project.copy(smoothSlowMo = false), saveTo, onProgress)
++        }
++        return first
++    }
++
++    private val filterCache = HashMap<String, Boolean>()
++
++    /** True when this FFmpeg build contains [name] (checked once, assumed present if the probe itself fails). */
++    private fun hasFilter(name: String): Boolean = synchronized(filterCache) {
++        filterCache.getOrPut(name) {
++            runCatching {
++                val out = FFmpegKit.execute("-hide_banner -filters").output.orEmpty()
++                Regex("\\s$name\\s").containsMatchIn(out)
++            }.getOrDefault(true)
++        }
++    }
++
++    private suspend fun exportOnce(project: Project, saveTo: File?, onProgress: (Float) -> Unit): Result<Uri> =
+         withContext(Dispatchers.IO) {
+             runCatching {
+                 require(project.videoClips.isNotEmpty()) { "Add at least one clip before exporting." }
+@@ -130,6 +152,8 @@
+         val (w, h) = project.resolution.outputSize(project.aspect)
+         val fps = project.resolution.fps
+         val videoDurationMs = project.videoDurationMs
++        // Optical-flow smoothing needs the minterpolate filter; without it slowed clips just play at the lower frame rate.
++        val canInterpolate = project.smoothSlowMo && hasFilter("minterpolate")
+ 
+         val args = mutableListOf<String>()
+         val graph = mutableListOf<String>()
+@@ -159,19 +183,14 @@
+                 }
+                 else -> ""
+             }
+-            val interp = if (project.smoothSlowMo && !clip.isImage && clip.speed < 1f) {
++            val interp = if (canInterpolate && !clip.isImage && clip.speed < 1f) {
+                 "minterpolate=fps=$fps:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:vsbmc=1,"
+             } else ""
+-            val fadeLen = minOf(0.22, clip.durationMs / 3000.0)
+-            val fade = if (project.transitions && clip.durationMs >= 900L) {
+-                val fd = String.format(Locale.US, "%.3f", fadeLen)
+-                val fo = String.format(Locale.US, "%.3f", clip.durationMs / 1000.0 - fadeLen)
+-                ",fade=t=in:st=0:d=$fd,fade=t=out:st=$fo:d=$fd"
+-            } else ""
++
+             graph += "[$idx:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
+                 "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
+                 "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
+-                "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fade[v$i]"
++                "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx,settb=1/$fps[v$i]"
+             graph += if (!clip.isImage && hasAudioTrack(Uri.parse(clip.uri))) {
+                 "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
+                     atempoChain(clip.speed) +
+@@ -181,7 +200,36 @@
+             }
+             concatInputs.append("[v$i][a$i]")
+         }
+-        graph += "${concatInputs}concat=n=${project.videoClips.size}:v=1:a=1[vcat][acat]"
++        val n = project.videoClips.size
++        val tms = (0 until n - 1).map { project.transitionMsAt(it) }
++        if (tms.all { it == 0L }) {
++            graph += "${concatInputs}concat=n=$n:v=1:a=1[vcat][acat]"
++        } else {
++            // Pairwise chain. The previous picture is frozen for the transition length (tpad) and the audio is
++            // padded, so xfade/acrossfade overlap without shortening the timeline.
++            var vAcc = "v0"
++            var aAcc = "a0"
++            var accMs = project.videoClips[0].durationMs
++            for (i in 1 until n) {
++                val d = tms[i - 1]
++                if (d == 0L) {
++                    graph += "[$vAcc][v$i]concat=n=2:v=1:a=0,fps=$fps,settb=1/$fps[vm$i]"
++                    graph += "[$aAcc][a$i]concat=n=2:v=0:a=1[am$i]"
++                } else {
++                    val ds = sec(d)
++                    val name = project.videoClips[i - 1].transition.xfade
++                    graph += "[$vAcc]tpad=stop_mode=clone:stop_duration=$ds[vp$i]"
++                    graph += "[vp$i][v$i]xfade=transition=$name:duration=$ds:offset=${sec(accMs)},format=yuv420p,settb=1/$fps[vm$i]"
++                    graph += "[$aAcc]apad=pad_dur=$ds[ap$i]"
++                    graph += "[ap$i][a$i]acrossfade=d=$ds:c1=tri:c2=tri[am$i]"
++                }
++                vAcc = "vm$i"
++                aAcc = "am$i"
++                accMs += project.videoClips[i].durationMs
++            }
++            graph += "[$vAcc]null[vcat]"
++            graph += "[$aAcc]anull[acat]"
++        }
+ 
+         // 2) Look: filter + adjustments + effect + AI options.
+         var vLabel = "vcat"
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorScreen.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorScreen.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorScreen.kt	2026-12-22 11:52:12.671568513 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorScreen.kt	2026-12-22 11:54:21.144402316 +0500
+@@ -57,6 +57,9 @@
+ import androidx.compose.material.icons.filled.SkipNext
+ import androidx.compose.material.icons.filled.SkipPrevious
+ import androidx.compose.material.icons.filled.Speed
++import androidx.compose.material.icons.filled.SwapHoriz
++import com.aiediting.promax2.data.SpeedCurve
++import com.aiediting.promax2.data.TransitionPreset
+ import androidx.compose.material.icons.filled.TextFields
+ import androidx.compose.material.icons.filled.Tune
+ import androidx.compose.material.icons.filled.Undo
+@@ -123,6 +126,7 @@
+ EFFECTS("Effects", Icons.Filled.AutoAwesome),
+ FILTERS("Filters", Icons.Filled.FilterVintage),
+ AI("AI Tools", Icons.Filled.AutoFixHigh),
++TRANSITIONS("Transitions", Icons.Filled.SwapHoriz),
+ PRO_FX("Pro FX", Icons.Filled.AutoAwesome),
+ ADJUST("Adjust", Icons.Filled.Tune)
+ }
+@@ -569,6 +573,7 @@
+ Tool.EFFECTS -> EffectsPanel(vm)
+ Tool.FILTERS -> FiltersPanel(vm)
+ Tool.AI -> AiPanel(vm, onVoice, onOpenAiLab)
++Tool.TRANSITIONS -> TransitionPanel(vm)
+ Tool.PRO_FX -> ProFxPanel(vm)
+ Tool.ADJUST -> AdjustPanel(vm)
+ }
+@@ -603,17 +608,67 @@
+ }
+ @Composable
+ private fun SpeedPanel(vm: EditorViewModel) {
+-val current = (vm.selectedVideoClip ?: vm.currentVideoClip)?.speed ?: 1f
++val clipNow = vm.selectedVideoClip ?: vm.currentVideoClip
++val current = clipNow?.speed ?: 1f
++val curve = clipNow?.curve ?: SpeedCurve.FLAT
+ ToolRow {
+ items(SPEEDS) { s ->
+ FilterChip(
+-selected = s == current,
++selected = s == current && curve == SpeedCurve.FLAT,
+ onClick = { vm.setSpeed(s) },
+ label = { Text("${s}x") },
+ modifier = Modifier.padding(horizontal = 4.dp),
+ colors = chipColors()
+ )
+ }
++item { Text("Curve", color = EditorColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp)) }
++items(SpeedCurve.values().toList()) { c ->
++FilterChip(
++selected = c == curve,
++onClick = { vm.setSpeedCurve(c) },
++label = { Text(c.label) },
++modifier = Modifier.padding(horizontal = 4.dp),
++colors = chipColors()
++)
++}
++item {
++FilterChip(
++selected = vm.project.smoothSlowMo,
++onClick = { vm.toggleSmoothSlowMo() },
++label = { Text("Smooth (export)") },
++modifier = Modifier.padding(horizontal = 4.dp),
++colors = chipColors()
++)
++}
++}
++}
++
++private val TRANSITION_DURATIONS = listOf(300L, 500L, 800L, 1200L)
++
++@Composable
++private fun TransitionPanel(vm: EditorViewModel) {
++val clip = vm.selectedVideoClip ?: vm.currentVideoClip
++ToolRow {
++items(TransitionPreset.values().toList()) { t ->
++FilterChip(
++selected = clip?.transition == t,
++onClick = { vm.setTransition(t) },
++label = { Text(t.label) },
++modifier = Modifier.padding(horizontal = 4.dp),
++colors = chipColors()
++)
++}
++item { Text("Length", color = EditorColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp)) }
++items(TRANSITION_DURATIONS) { d ->
++FilterChip(
++selected = clip?.transitionMs == d,
++onClick = { vm.setTransitionDuration(d) },
++label = { Text("${d / 1000.0}s") },
++modifier = Modifier.padding(horizontal = 4.dp),
++colors = chipColors()
++)
++}
++item { ToolButton(Icons.Filled.ContentCopy, "Apply to all") { vm.applyTransitionToAll() } }
+ }
+ }
+ @Composable
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt	2026-12-22 11:52:12.670826950 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/EditorViewModel.kt	2026-12-22 11:54:01.870645090 +0500
+@@ -22,6 +22,9 @@
+ import com.aiediting.promax2.ai.CaptionService
+ import com.aiediting.promax2.ai.CaptionStyle
+ import com.aiediting.promax2.ai.MagicEdit
++import com.aiediting.promax2.data.SpeedCurve
++import com.aiediting.promax2.data.SpeedRamp
++import com.aiediting.promax2.data.TransitionPreset
+ import com.aiediting.promax2.data.Adjustments
+ import com.aiediting.promax2.data.AspectRatio
+ import com.aiediting.promax2.data.AudioClip
+@@ -465,7 +468,7 @@
+ return say("Move the playhead inside the clip to split it")
+ }
+ val cut = clip.trimStartMs + (local * clip.speed).toLong()
+-val a = clip.copy(trimEndMs = cut)
++val a = clip.copy(trimEndMs = cut, transition = TransitionPreset.NONE)
+ val b = clip.copy(id = newId(), trimStartMs = cut)
+ change { p ->
+ p.copy(videoClips = p.videoClips.toMutableList().also {
+@@ -515,7 +518,7 @@
+ Track.VIDEO -> {
+ val idx = project.videoClips.indexOfFirst { it.id == sel.id }
+ if (idx < 0) return
+-val copy = project.videoClips[idx].copy(id = newId())
++val copy = project.videoClips[idx].copy(id = newId(), curveGroup = null)
+ change { p -> p.copy(videoClips = p.videoClips.toMutableList().also { it.add(idx + 1, copy) }) }
+ selection = Selection(Track.VIDEO, copy.id)
+ }
+@@ -549,7 +552,7 @@
+ private fun doSetSpeed(speed: Float) {
+ val target = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
+ if (target.isImage) return say("Speed applies to video clips, not photos")
+-change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == target.id) it.copy(speed = speed) else it }) }
++change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == target.id) it.copy(speed = speed, curve = SpeedCurve.FLAT, curveGroup = null) else it }) }
+ selection = Selection(Track.VIDEO, target.id)
+ }
+ // ---- Drag handles on the timeline --------------------------------------------------
+@@ -759,31 +762,78 @@
+ 
+ // ---- Pro FX (all free) and AI Magic Edit ------------------------------------------------
+ 
+-/** 1-tap: ramps a clip normal -> slow -> slowest -> slow -> normal, with frame interpolation on export. */
++/** Pro FX shortcut: HERO speed curve plus optical-flow smoothing. */
+ fun smoothSlowMo() {
+-    val target = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
+-    if (target.isImage) return say("Slow-mo needs a video clip")
+-    if (target.speed != 1f) return say("This clip already has a speed set; reset it to 1x first")
+-    val span = target.sourceSpanMs
+-    if (span < 1500L) return say("Clip is too short for slow-mo")
+-    val cuts = doubleArrayOf(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+-    val speeds = floatArrayOf(1f, 0.6f, 0.25f, 0.6f, 1f)
+-    val parts = speeds.indices.map { i ->
+-        target.copy(
+-            id = newId(),
+-            trimStartMs = target.trimStartMs + (span * cuts[i]).toLong(),
+-            trimEndMs = if (i == speeds.lastIndex) target.trimEndMs else target.trimStartMs + (span * cuts[i + 1]).toLong(),
+-            speed = speeds[i]
+-        )
+-    }
+-    change { p ->
+-        p.copy(
+-            videoClips = p.videoClips.flatMap { if (it.id == target.id) parts else listOf(it) },
+-            smoothSlowMo = true
+-        )
+-    }
+-    selection = null
+-    announce("Smooth slow-mo applied")
++val before = project
++doSetCurve(SpeedCurve.HERO)
++if (project === before) return
++change { it.copy(smoothSlowMo = true) }
++announce("Smooth slow-mo applied")
++}
++
++fun setSpeedCurve(curve: SpeedCurve) = tracked(if (curve == SpeedCurve.FLAT) "Speed curve removed" else "Speed curve: ${curve.label}") { doSetCurve(curve) }
++
++private fun doSetCurve(curve: SpeedCurve) {
++val target = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
++if (target.isImage) return say("Speed curves apply to video clips, not photos")
++val updated = SpeedRamp.applyCurve(project.videoClips, target.id, curve)
++    ?: return say("Clip must be at least 1.5 s long for a speed curve")
++change { p -> p.copy(videoClips = updated) }
++updated.firstOrNull { it.id == target.id }?.let { selection = Selection(Track.VIDEO, it.id) }
++}
++
++/** Optical-flow (minterpolate) smoothing for slowed clips, applied on export. */
++fun toggleSmoothSlowMo() {
++if (project.videoClips.isEmpty()) return say("Add a clip first")
++change { it.copy(smoothSlowMo = !it.smoothSlowMo) }
++announce(if (project.smoothSlowMo) "Smooth slow-mo on (export)" else "Smooth slow-mo off")
++}
++
++// ---- Transitions between main-track clips ----------------------------------------------
++
++private fun transitionTarget(): Pair<Int, VideoClip>? {
++val clips = project.videoClips
++val sel = selectedVideoClip
++val idx = if (sel != null) clips.indexOfFirst { it.id == sel.id } else clipAt(playheadMs)?.first ?: -1
++if (idx < 0) { say("Add a clip first"); return null }
++if (idx >= clips.lastIndex) { say("Select a clip that has another clip after it"); return null }
++return idx to clips[idx]
++}
++
++fun setTransition(preset: TransitionPreset) {
++val (_, t) = transitionTarget() ?: return
++change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == t.id) it.copy(transition = preset) else it }) }
++selection = Selection(Track.VIDEO, t.id)
++announce(if (preset == TransitionPreset.NONE) "Transition removed" else "Transition: ${preset.label}")
++}
++
++fun setTransitionDuration(ms: Long) {
++val (_, t) = transitionTarget() ?: return
++change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == t.id) it.copy(transitionMs = ms) else it }) }
++announce("Transition ${ms / 1000.0}s")
++}
++
++fun applyTransitionToAll() {
++val (_, t) = transitionTarget() ?: return
++change { p ->
++p.copy(videoClips = p.videoClips.mapIndexed { i, c ->
++if (i < p.videoClips.lastIndex) c.copy(transition = t.transition, transitionMs = t.transitionMs) else c
++})
++}
++announce("Applied to all cuts")
++}
++
++/** Preset + progress (0..1) of the transition playing over the start of the clip under the playhead. */
++fun transitionPreview(): Pair<TransitionPreset, Float>? {
++val clips = project.videoClips
++if (clips.size < 2) return null
++val i = clipAt(playheadMs)?.first ?: return null
++if (i == 0) return null
++val d = project.transitionMsAt(i - 1)
++if (d <= 0L) return null
++val local = playheadMs - offsetOf(i)
++if (local < 0L || local >= d) return null
++return clips[i - 1].transition to (local.toFloat() / d)
+ }
+ 
+ fun toggleBokeh() {
+@@ -793,9 +843,15 @@
+ }
+ 
+ fun toggleTransitions() {
+-    if (project.videoClips.isEmpty()) return say("Add a clip first")
+-    change { it.copy(transitions = !it.transitions) }
+-    announce(if (project.transitions) "Smooth transitions on (rendered on export)" else "Transitions off")
++if (project.videoClips.size < 2) return say("Add at least two clips")
++val anyOn = project.videoClips.any { it.transition != TransitionPreset.NONE }
++change { p ->
++p.copy(videoClips = p.videoClips.mapIndexed { i, c ->
++if (anyOn || i == p.videoClips.lastIndex) c.copy(transition = TransitionPreset.NONE)
++else c.copy(transition = TransitionPreset.FADE, transitionMs = 400L)
++})
++}
++announce(if (anyOn) "Transitions off" else "Fade transitions on")
+ }
+ 
+ private suspend fun musicBeats(): List<Long> {
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/PreviewCanvas.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/PreviewCanvas.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/PreviewCanvas.kt	2026-12-22 11:52:12.671142183 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/PreviewCanvas.kt	2026-12-22 11:54:21.145386893 +0500
+@@ -56,6 +56,8 @@
+ import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.unit.sp
+ import com.aiediting.promax2.data.EffectPreset
++import com.aiediting.promax2.data.TransitionPreset
++import androidx.compose.ui.draw.drawBehind
+ import com.aiediting.promax2.util.PreviewFx
+ import kotlinx.coroutines.delay
+ import kotlin.random.Random
+@@ -99,7 +101,12 @@
+ val canvasW = constraints.maxWidth.toFloat()
+ val canvasH = constraints.maxHeight.toFloat()
+ val current = clip
+-Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx }) {
++val zoom by remember {
++derivedStateOf {
++vm.transitionPreview()?.takeIf { it.first == TransitionPreset.ZOOM_IN }?.let { 1f + 0.35f * (1f - it.second) } ?: 1f
++}
++}
++Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx; scaleX = zoom; scaleY = zoom }) {
+ if (current == null) {
+ Text(
+ "Tap + to add video or photos",
+@@ -144,6 +151,7 @@
+ )
+ }
+ if (project.effect == EffectPreset.GRAIN) GrainOverlay()
++TransitionPreviewLayer(vm)
+ val visibleOverlays by remember {
+ derivedStateOf {
+ val ph = vm.playheadMs
+@@ -167,6 +175,27 @@
+ if (vm.enhanceStage == EnhanceStage.Scanning) EnhanceScanOverlay(vm.enhanceProgress)
+ }
+ }
++/**
++ * Boundary preview of the transition into the clip under the playhead. The export blends the previous
++ * clip's last frame with the new clip using FFmpeg xfade; here fade/dissolve/wipe are approximated
++ * with a black cover and zoom-in scales the picture.
++ */
++@Composable
++private fun TransitionPreviewLayer(vm: EditorViewModel) {
++val t by remember { derivedStateOf { vm.transitionPreview() } }
++val (preset, p) = t ?: return
++when (preset) {
++TransitionPreset.FADE, TransitionPreset.DISSOLVE ->
++Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = (1f - p) * 0.85f)))
++TransitionPreset.WIPE_LEFT -> Box(
++Modifier.fillMaxSize().drawBehind {
++drawRect(Color.Black, size = androidx.compose.ui.geometry.Size(size.width * (1f - p), size.height))
++}
++)
++else -> Unit
++}
++}
++
+ @Composable
+ private fun CanvasBadge(text: String, modifier: Modifier, bg: Color = Color(0xAA000000)) {
+ Text(
+diff -ruN a/app/src/main/java/com/aiediting/promax2/ui/editor/ProTools.kt b/app/src/main/java/com/aiediting/promax2/ui/editor/ProTools.kt
+--- a/app/src/main/java/com/aiediting/promax2/ui/editor/ProTools.kt	2026-12-22 11:52:12.671349411 +0500
++++ b/app/src/main/java/com/aiediting/promax2/ui/editor/ProTools.kt	2026-12-22 11:54:16.982200539 +0500
+@@ -253,7 +253,7 @@
+                 }
+             }
+             item { ToolButton(Icons.Filled.FlashOn, "Beat flash", active = vm.project.beatFlash) { vm.toggleBeatFlash() } }
+-            item { ToolButton(Icons.Filled.SwapHoriz, "Transitions", active = vm.project.transitions) { vm.toggleTransitions() } }
++            item { ToolButton(Icons.Filled.SwapHoriz, "Transitions", active = vm.project.videoClips.any { it.transition != com.aiediting.promax2.data.TransitionPreset.NONE }) { vm.toggleTransitions() } }
+         }
+         Text(
+             "All Pro FX are free. Slow-mo, blur, flash and transitions render into the export (no watermark).",
