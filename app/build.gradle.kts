@@ -92,4 +92,6 @@ dependencies {
 
     // FFmpeg for offline rendering
     implementation(libs.ffmpeg.kit)
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }
+

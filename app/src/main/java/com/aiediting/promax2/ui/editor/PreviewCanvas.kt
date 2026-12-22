@@ -1,5 +1,6 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import androidx.compose.material3.Button
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.draw.drawWithContent
@@ -152,6 +153,13 @@ Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx }) {
                         modifier = Modifier.align(Alignment.Center).aspectRatio(vm.videoAspect)
                     )
                 }
+                if (current.cutout.removeBg) {
+                    val start = vm.videoOffsets.getOrElse(project.videoClips.indexOfFirst { it.id == current.id }) { 0L }
+                    CutoutImage(current.cutout,
+                        { current.trimStartMs + ((vm.playheadMs - start).coerceAtLeast(0L) * current.speed).toLong() },
+                        true, matrix?.let { ColorFilter.colorMatrix(ComposeColorMatrix(it.array)) },
+                        Modifier.fillMaxSize().background(Color.Black))
+                }
             }
         }
         if (progress < 1f) {
@@ -214,6 +222,12 @@ CanvasBadge("✨ HD", Modifier.align(Alignment.TopStart), Color(0xCC138A87))
 }
 vm.toolFx?.let { f -> key(f.id) { ToolFxToast(f.label) } }
 if (vm.enhanceStage == EnhanceStage.Scanning) EnhanceScanOverlay(vm.enhanceProgress)
+vm.cutoutProgress?.let { p ->
+    EnhanceScanOverlay(p, vm.cutoutStep)
+    Button(onClick = { vm.cancelCutout() }, modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)) {
+        Text("Cancel")
+    }
+}
 }
 }
 @Composable
@@ -265,12 +279,12 @@ modifier = Modifier.width(96.dp).padding(top = 4.dp)
 }
 /** Glowing scan line + circular progress + status text shown while AI Enhance is processing. */
 @Composable
-private fun EnhanceScanOverlay(progress: Float) {
+private fun EnhanceScanOverlay(progress: Float, label: String? = null) {
 val t = rememberInfiniteTransition(label = "scan")
 val sweep by t.animateFloat(
 0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "sweep"
 )
-val status = when {
+val status = label ?: when {
 progress < 0.34f -> "Analysing clarity…"
 progress < 0.70f -> "Enhancing clarity, sharpness & lighting..."
 else -> "Rendering HD detail…"
@@ -349,7 +363,10 @@ text = o.label,
 style = TextStyle(fontSize = with(density) { (canvasH * OverlayRenderer.STICKER_HEIGHT_FRACTION).toSp() }),
 modifier = Modifier.then(frame).padding(4.dp).then(dragModifier)
 )
-OverlayKind.MEDIA -> AsyncImage(
+OverlayKind.MEDIA -> if (o.cutout.removeBg) CutoutImage(
+o.cutout, { (vm.playheadMs - o.startMs).coerceAtLeast(0L) }, false, null,
+Modifier.width(with(density) { (canvasW * 0.35f).toDp() }).then(frame).then(dragModifier), ContentScale.FillWidth
+) else AsyncImage(
 model = o.uri,
 contentDescription = null,
 contentScale = ContentScale.FillWidth,

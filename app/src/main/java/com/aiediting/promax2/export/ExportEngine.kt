@@ -1,5 +1,7 @@
 package com.aiediting.promax2.export
 
+import com.aiediting.promax2.data.Cutout
+import com.aiediting.promax2.util.AutoCutout
 import com.aiediting.promax2.data.OverlayClip
 import com.aiediting.promax2.data.OverlayKeyframe
 import com.aiediting.promax2.util.VoiceTools
@@ -63,6 +65,9 @@ class ExportEngine(context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 require(project.videoClips.isNotEmpty()) { "Add at least one clip before exporting." }
+                val notice = if (saveTo == null) ExportNotifier(context, ::cancel) else null
+                val report: (Float) -> Unit = { notice?.progress(it); onProgress(it) }
+                var success = false
                 val work = File(context.cacheDir, "export_${System.currentTimeMillis()}")
                 work.mkdirs()
                 try {
@@ -70,10 +75,10 @@ class ExportEngine(context: Context) {
                     val outFile = File(work, "out.mp4")
 
                     // Fast path: the phone's hardware H.264 encoder. Falls back to software encoders if it refuses.
-                    var session = runFfmpeg(plan, hwArgs(project), outFile, onProgress)
+                    var session = runFfmpeg(plan, hwArgs(project), outFile, report)
                     if (!ReturnCode.isSuccess(session.returnCode) && !ReturnCode.isCancel(session.returnCode)) {
                         outFile.delete()
-                        session = runFfmpeg(plan, X264_ARGS, outFile, onProgress)
+                        session = runFfmpeg(plan, X264_ARGS, outFile, report)
                     }
                     if (ReturnCode.isCancel(session.returnCode)) {
                         throw CancellationException("Export cancelled")
@@ -81,7 +86,7 @@ class ExportEngine(context: Context) {
                     if (!ReturnCode.isSuccess(session.returnCode)) {
                         // The LGPL build has no libx264; retry with the built-in MPEG-4 encoder.
                         outFile.delete()
-                        session = runFfmpeg(plan, MPEG4_ARGS, outFile, onProgress)
+                        session = runFfmpeg(plan, MPEG4_ARGS, outFile, report)
                         if (ReturnCode.isCancel(session.returnCode)) {
                             throw CancellationException("Export cancelled")
                         }
@@ -92,13 +97,15 @@ class ExportEngine(context: Context) {
                             )
                         }
                     }
-                    onProgress(1f)
+                    report(1f)
+                    success = true
                     if (saveTo != null) {
                         saveTo.parentFile?.mkdirs()
                         outFile.copyTo(saveTo, overwrite = true)
                         Uri.fromFile(saveTo)
                     } else publish(outFile)
                 } finally {
+                    notice?.close(success)
                     work.deleteRecursively()
                 }
             }
@@ -153,6 +160,15 @@ class ExportEngine(context: Context) {
                     "-i", saf(Uri.parse(clip.uri))
                 )
             }
+            var vsrc = "[$idx:v]"
+            if (clip.cutout.removeBg) {
+                val (label, used) = cutoutGraph(
+                    clip.cutout, vsrc, clip.trimStartMs, if (clip.isImage) 0L else clip.sourceSpanMs,
+                    clip.isImage, dur, fps, "c$i", false, inputIndex, work, args, graph
+                )
+                vsrc = label
+                inputIndex += used
+            }
             val spd = String.format(Locale.US, "%.4f", clip.speed)
             val motionFx = when (project.motion) {
                 1 -> ",zoompan=z='1+0.14*exp(-on/10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x$h:fps=$fps"
@@ -180,7 +196,7 @@ val orient = (if (clip.mirrorH) "hflip," else "") + when (clip.rotationDeg) {
     270 -> "transpose=2,"
     else -> ""
 }
-graph += "[$idx:v]${orient}scale=$w:$h:force_original_aspect_ratio=decrease," +
+graph += "$vsrc${orient}scale=$w:$h:force_original_aspect_ratio=decrease," +
     "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
     "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
     "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fadeIn$fadeOut," +
@@ -272,7 +288,16 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
                     args += listOf("-t", dur, "-i", saf(uri))
                 }
                 val pipWidth = ((w * 0.35f * zoom).toInt() / 2) * 2
-                graph += "[$idx:v]scale=$pipWidth:-2,setsar=1,setpts=PTS-STARTPTS+$s/TB,format=rgba[src$n]"
+                var osrc = "[$idx:v]"
+                if (o.cutout.removeBg) {
+                    val (label, used) = cutoutGraph(
+                        o.cutout, osrc, 0L, if (isImage) 0L else o.durationMs,
+                        isImage, dur, fps, "o$n", true, inputIndex, work, args, graph
+                    )
+                    osrc = label
+                    inputIndex += used
+                }
+                graph += "${osrc}scale=$pipWidth:-2,setsar=1,setpts=PTS-STARTPTS+$s/TB,format=rgba[src$n]"
             } else {
                 val png = OverlayRenderer.renderSprite(o, w, h, zoom, File(work, "overlay_$n.png"))
                 args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", png.absolutePath)
@@ -312,6 +337,44 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             totalMs = videoDurationMs,
             fps = fps
         )
+    }
+
+    /** alphamerge the person matte onto [src], then lay it over the chosen fill and glow. */
+    private fun cutoutGraph(
+        c: Cutout, src: String, fromMs: Long, spanMs: Long, still: Boolean, dur: String, fps: Int,
+        tag: String, keepAlpha: Boolean, firstInput: Int, work: File,
+        args: MutableList<String>, graph: MutableList<String>
+    ): Pair<String, Int> {
+        val dir = File(work, "cut_$tag")
+        AutoCutout.writeExport(c, fromMs, fromMs + spanMs, dir)
+        fun input(pattern: String, one: String) {
+            args += if (still) listOf("-loop", "1", "-framerate", fps.toString(), "-t", dur, "-i", File(dir, one).absolutePath)
+            else listOf("-framerate", AutoCutout.FPS.toString(), "-i", File(dir, pattern).absolutePath)
+        }
+        input("a_%05d.jpg", "a_00001.jpg")
+        graph += "[$firstInput:v]format=gray[m$tag]"
+        graph += "${src}setpts=PTS-STARTPTS,split[s$tag][r$tag]"
+        graph += "[m$tag][s$tag]scale2ref[mk$tag][sz$tag]"
+        graph += "[sz$tag]format=rgba[f$tag]"
+        graph += "[f$tag][mk$tag]alphamerge[fg$tag]"
+        val fill = when (c.bgFillColor) {
+            "transparent" -> if (keepAlpha) "format=rgba,colorchannelmixer=aa=0" else "drawbox=c=black:t=fill,format=rgba"
+            "blur" -> "gblur=sigma=18,format=rgba"
+            else -> "drawbox=c=0x${c.bgFillColor.removePrefix("#")}:t=fill,format=rgba"
+        }
+        graph += "[r$tag]$fill[bg$tag]"
+        var base = "[bg$tag]"
+        var used = 1
+        if (c.cutoutOutline != 0) {
+            input("r_%05d.png", "r_00001.png")
+            graph += "[${firstInput + 1}:v]format=rgba[g$tag]"
+            graph += "[g$tag]${base}scale2ref[gk$tag][gb$tag]"
+            graph += "[gb$tag][gk$tag]overlay=format=rgb[gl$tag]"
+            base = "[gl$tag]"
+            used = 2
+        }
+        graph += "$base[fg$tag]overlay=format=rgb[cut$tag]"
+        return "[cut$tag]" to used
     }
 
     /** Voice effect, volume and fades for a background clip, ending with a comma. */

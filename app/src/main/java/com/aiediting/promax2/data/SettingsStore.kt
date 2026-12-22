@@ -33,6 +33,15 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("stt_key", "") ?: ""
         set(v) = prefs.edit().putString("stt_key", v.trim()).apply()
 
+    // ---- Optional cloud template feed (Supabase-style REST) -----------------------------
+    var cloudBaseUrl: String
+        get() = prefs.getString("cloud_base", "") ?: ""
+        set(v) = prefs.edit().putString("cloud_base", v.trim().trimEnd('/')).apply()
+
+    var cloudAnonKey: String
+        get() = prefs.getString("cloud_key", "") ?: ""
+        set(v) = prefs.edit().putString("cloud_key", v.trim()).apply()
+
     // ---- New project defaults ----------------------------------------------------------
     var defaultResolution: ExportResolution
         get() = runCatching { ExportResolution.valueOf(prefs.getString("def_res", "") ?: "") }
@@ -51,3 +60,4 @@ class SettingsStore(context: Context) {
         const val DEFAULT_STT_MODEL = "whisper-1"
     }
 }
+

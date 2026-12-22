@@ -268,6 +268,15 @@ color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
 modifier = Modifier.padding(start = 20.dp, top = 16.dp)
 )
 }
+vm.projects.firstOrNull { it.videoClips.isNotEmpty() }?.let { draft ->
+item {
+androidx.compose.material3.Card(
+    modifier = Modifier.clickable { onOpenProject(draft.id) }.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+) {
+    Text("Resume draft · ${draft.name}", color = EditorColors.Cyan, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
+}
+}
+}
 item { NewProjectButton(onNewProject) }
 item { MagicEditButton(onMagic) }
 item {
@@ -471,4 +480,5 @@ onClick = { menu = false; onDelete() }
 }
 }
 }
+
 

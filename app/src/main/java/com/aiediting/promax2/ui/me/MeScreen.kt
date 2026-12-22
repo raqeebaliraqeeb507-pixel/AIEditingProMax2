@@ -353,6 +353,8 @@ private fun SettingsSection(settings: SettingsStore) {
     var sttBase by remember { mutableStateOf(settings.sttBaseUrl) }
     var sttModel by remember { mutableStateOf(settings.sttModel) }
     var saved by remember { mutableStateOf(false) }
+    var cloudBase by remember { mutableStateOf(settings.cloudBaseUrl) }
+    var cloudKey by remember { mutableStateOf(settings.cloudAnonKey) }
 
     val chip = FilterChipDefaults.filterChipColors(
         containerColor = EditorColors.SurfaceHigh, labelColor = Color.White,
@@ -397,6 +399,15 @@ private fun SettingsSection(settings: SettingsStore) {
     Field("Base URL", sttBase) { sttBase = it }
     Field("Model", sttModel) { sttModel = it }
 
+    androidx.compose.material3.OutlinedTextField(
+        value = cloudBase, onValueChange = { cloudBase = it; saved = false }, singleLine = true,
+        label = { Text("Cloud URL (https, optional)") }, modifier = Modifier.fillMaxWidth()
+    )
+    androidx.compose.material3.OutlinedTextField(
+        value = cloudKey, onValueChange = { cloudKey = it; saved = false }, singleLine = true,
+        label = { Text("Cloud anon key") }, modifier = Modifier.fillMaxWidth()
+    )
+
     Button(
         onClick = {
             settings.i2vKey = i2vKey
@@ -405,6 +416,8 @@ private fun SettingsSection(settings: SettingsStore) {
             settings.sttKey = sttKey
             settings.sttBaseUrl = sttBase
             settings.sttModel = sttModel
+            settings.cloudBaseUrl = cloudBase
+            settings.cloudAnonKey = cloudKey
             saved = true
         },
         colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black),
@@ -486,3 +499,4 @@ private fun CrashReport() {
         ) { Text("Clear") }
     }
 }
+

@@ -1,4 +1,7 @@
 package com.aiediting.promax2.ui.editor
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.Manifest
 import androidx.compose.material.icons.filled.*
 import com.aiediting.promax2.data.ClipTransition
@@ -296,6 +299,12 @@ textDialog = null
 }
 ExportDialogs(vm)
 CaptionDialog(vm)
+CutoutDialog(vm)
+val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+val exporting = vm.exportState is ExportUi.Running
+LaunchedEffect(exporting) {
+    if (exporting && android.os.Build.VERSION.SDK_INT >= 33) notify.launch("android.permission.POST_NOTIFICATIONS")
+}
 if (showPublish) PublishTemplateDialog(vm, onDismiss = { showPublish = false })
 if (fullscreen) {
 val activity = context.findActivity()
@@ -545,23 +554,13 @@ onOpenAiLab: () -> Unit
 Column(
 Modifier.fillMaxWidth().background(EditorColors.Surface).padding(top = 2.dp)
 ) {
-if (toolIndex < 0) {
-LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)) {
-items(Tool.values().toList()) { t ->
-ToolButton(t.icon, t.label) { onToolIndex(t.ordinal) }
-}
-}
-Spacer(Modifier.height(6.dp))
-} else {
+if (toolIndex >= 0) {
 val tool = Tool.values()[toolIndex]
 Row(verticalAlignment = Alignment.CenterVertically) {
 IconButton(onClick = { if (speedOpen) onSpeedOpen(false) else onToolIndex(-1) }) {
 Icon(Icons.Filled.KeyboardArrowDown, "Back", tint = Color.White)
 }
-Text(
-if (speedOpen) "Speed" else tool.label,
-color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp
-)
+Text(if (speedOpen) "Speed" else tool.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 }
 when (tool) {
 Tool.EDIT -> if (speedOpen) SpeedPanel(vm) else EditPanel(vm, onAddMedia) { onSpeedOpen(true) }
@@ -575,10 +574,63 @@ Tool.AI -> AiPanel(vm, onVoice, onOpenAiLab)
 Tool.PRO_FX -> ProFxPanel(vm)
 Tool.ADJUST -> AdjustPanel(vm)
 }
-Spacer(Modifier.height(8.dp))
+}
+QuickBar(vm, onAddMedia, { onToolIndex(it.ordinal) }, { onToolIndex(Tool.EDIT.ordinal); onSpeedOpen(true) })
+Spacer(Modifier.height(6.dp))
 }
 }
+/** Every main action in one always-visible row. */
+@Composable
+private fun QuickBar(vm: EditorViewModel, onAddMedia: () -> Unit, open: (Tool) -> Unit, onSpeed: () -> Unit) {
+    var transitions by remember { mutableStateOf(false) }
+    var sound by remember { mutableStateOf(false) }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.startVoiceover() }
+    if (sound) SoundDialog(vm) { sound = false }
+    if (transitions) ToolRow {
+        items(ClipTransition.values().toList()) { t ->
+            FilterChip(selected = (vm.selectedVideoClip ?: vm.currentVideoClip)?.transition == t,
+                onClick = { vm.setTransition(t) }, label = { Text(t.label) },
+                modifier = Modifier.padding(horizontal = 4.dp), colors = chipColors())
+        }
+    }
+    ToolRow {
+        fun tool(icon: ImageVector, label: String, run: () -> Unit) = item { ToolButton(icon, label) { run() } }
+        tool(Icons.Filled.Add, "Add clip", onAddMedia)
+        tool(Icons.Filled.ContentCut, "Split") { vm.split() }
+        tool(Icons.Filled.Speed, "Speed", onSpeed)
+        tool(Icons.Filled.Animation, "Transition") { transitions = !transitions }
+        tool(Icons.Filled.Person, "Remove BG") { vm.removeBackground() }
+        tool(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() }
+        tool(Icons.Filled.Flip, "Mirror") { vm.mirrorClip() }
+        tool(Icons.Filled.FastRewind, "Reverse") { vm.reverseClip() }
+        tool(Icons.Filled.AcUnit, "Freeze") { vm.freezeFrame() }
+        tool(Icons.Filled.Diamond, "Keyframe") { vm.toggleKeyframe() }
+        tool(Icons.Filled.MusicNote, "Audio") { open(Tool.AUDIO) }
+        tool(Icons.Filled.Tune, "Volume/Fade") { sound = true }
+        item {
+            ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Voiceover") {
+                if (vm.recording) vm.stopVoiceover() else mic.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        tool(Icons.Filled.GraphicEq, "Voice FX") { sound = true }
+        tool(Icons.Filled.TextFields, "Text") { open(Tool.TEXT) }
+        tool(Icons.Filled.ClosedCaption, "Auto Captions") { vm.openCaptionDialog() }
+        tool(Icons.Filled.RecordVoiceOver, "TTS") { vm.textToSpeech() }
+        tool(Icons.Filled.Layers, "Overlay") { open(Tool.OVERLAY) }
+        tool(Icons.Filled.AutoAwesome, "Effects") { open(Tool.EFFECTS) }
+        tool(Icons.Filled.Palette, "Filters") { open(Tool.FILTERS) }
+        tool(Icons.Filled.Contrast, "Adjust") { open(Tool.ADJUST) }
+        tool(Icons.Filled.SmartToy, "AI Tools") { open(Tool.AI) }
+        tool(Icons.Filled.EmojiEmotions, "Stickers") { open(Tool.STICKERS) }
+        tool(Icons.Filled.Bolt, "Pro FX") { open(Tool.PRO_FX) }
+        tool(Icons.Filled.SkipPrevious, "Trim left") { vm.trimAtPlayhead(left = true) }
+        tool(Icons.Filled.SkipNext, "Trim right") { vm.trimAtPlayhead(left = false) }
+        tool(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() }
+        tool(Icons.Filled.AspectRatio, "Ratio") { vm.toggleAspect() }
+        tool(Icons.Filled.Delete, "Delete") { vm.delete() }
+    }
 }
+
 @Composable
 internal fun ToolRow(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
 LazyRow(
@@ -784,7 +836,11 @@ item { ToolButton(Icons.Filled.RotateRight, "Steering wheel") { onOpenAiLab() } 
 @Composable
 private fun AdjustPanel(vm: EditorViewModel) {
 val adj = vm.project.adjustments
-Column(Modifier.padding(horizontal = 16.dp)) {
+Column(Modifier.heightIn(max = 170.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+AdjustSlider("Highlights", adj.highlights, -1f..1f) { vm.setAdjustments(adj.copy(highlights = it)) }
+AdjustSlider("Shadows", adj.shadows, -1f..1f) { vm.setAdjustments(adj.copy(shadows = it)) }
+AdjustSlider("Temperature", adj.temperature, -1f..1f) { vm.setAdjustments(adj.copy(temperature = it)) }
+AdjustSlider("Tint", adj.tint, -1f..1f) { vm.setAdjustments(adj.copy(tint = it)) }
 AdjustSlider("Brightness", adj.brightness, -0.5f..0.5f) { vm.setAdjustments(adj.copy(brightness = it)) }
 AdjustSlider("Contrast", adj.contrast, 0.5f..1.5f) { vm.setAdjustments(adj.copy(contrast = it)) }
 AdjustSlider("Saturation", adj.saturation, 0f..2f) { vm.setAdjustments(adj.copy(saturation = it)) }

@@ -1,5 +1,8 @@
 package com.aiediting.promax2.ui.editor
 
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -285,8 +288,21 @@ private fun VideoClipItem(vm: EditorViewModel, clip: VideoClip, startMs: Long, s
     val density = LocalDensity.current
     val shape = RoundedCornerShape(6.dp)
 
+    var drag by remember { mutableFloatStateOf(0f) }
+    val px by rememberUpdatedState(s.pxPerMs)
+
     Box(
         modifier
+            .zIndex(if (drag != 0f) 1f else 0f)
+            // Outside graphicsLayer so drag amounts are not affected by the item's own movement.
+            .pointerInput(clip.id) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { vm.pause(); vm.select(Track.VIDEO, clip.id) },
+                    onDragEnd = { vm.moveClip(clip.id, drag / px); drag = 0f },
+                    onDragCancel = { drag = 0f }
+                ) { change, amount -> change.consume(); drag += amount.x }
+            }
+            .graphicsLayer { translationX = drag }
             .clip(shape)
             .background(EditorColors.TrackVideo)
             .clickable { vm.select(Track.VIDEO, clip.id) }
@@ -558,3 +574,4 @@ private fun OverlayItem(vm: EditorViewModel, o: OverlayClip, s: Scale, modifier:
         }
     }
 }
+

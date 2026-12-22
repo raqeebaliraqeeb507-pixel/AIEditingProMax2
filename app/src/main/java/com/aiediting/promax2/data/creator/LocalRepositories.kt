@@ -17,7 +17,7 @@ private val PROFILE_KEY = stringPreferencesKey("profile")
 private val MINE_KEY = stringPreferencesKey("my_templates")
 private val USES_KEY = stringPreferencesKey("template_uses")
 
-private fun parseTemplates(raw: String?): List<Template> {
+internal fun parseTemplates(raw: String?): List<Template> {
     if (raw.isNullOrEmpty()) return emptyList()
     return runCatching {
         val arr = JSONArray(raw)
@@ -97,3 +97,4 @@ class LocalTemplateRepository(context: Context) : TemplateRepository {
         }
     }
 }
+

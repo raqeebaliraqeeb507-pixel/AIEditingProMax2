@@ -1,5 +1,7 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import com.aiediting.promax2.data.Cutout
+import com.aiediting.promax2.util.AutoCutout
 import android.media.MediaRecorder
 import android.os.Build
 import java.io.File
@@ -816,7 +818,7 @@ fun reverseClip() {
         if (dur <= 0) return@launch say("Couldn't reverse this clip")
         change { p -> p.copy(videoClips = p.videoClips.map {
             if (it.id != t.id) it else it.copy(uri = Uri.fromFile(file).toString(),
-                sourceDurationMs = dur, trimStartMs = 0, trimEndMs = dur)
+                sourceDurationMs = dur, trimStartMs = 0, trimEndMs = dur, cutout = Cutout())
         }) }
         announce("Reversed")
     }
@@ -849,6 +851,84 @@ fun freezeFrame() {
         selection = Selection(Track.VIDEO, still.id)
         announce("Freeze frame added")
     }
+}
+
+// ---- Background removal ------------------------------------------------------------
+
+var cutoutProgress by mutableStateOf<Float?>(null)
+    private set
+var cutoutStep by mutableStateOf("")
+    private set
+/** Id of the clip or overlay whose cutout options are open. */
+var cutoutEditId by mutableStateOf<String?>(null)
+private var cutoutJob: Job? = null
+
+fun cutoutOf(id: String): Cutout? = project.videoClips.firstOrNull { it.id == id }?.cutout
+    ?: project.overlays.firstOrNull { it.id == id }?.cutout
+
+fun updateCutout(id: String, f: (Cutout) -> Cutout) = change("cut:$id") { p ->
+    p.copy(videoClips = p.videoClips.map { if (it.id == id) it.copy(cutout = f(it.cutout)) else it },
+        overlays = p.overlays.map { if (it.id == id) it.copy(cutout = f(it.cutout)) else it })
+}
+
+fun removeBackground() {
+    if (cutoutJob?.isActive == true) return
+    val o = selectedOverlay?.takeIf { it.kind == OverlayKind.MEDIA }
+    val v = if (o == null) selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first") else null
+    val id = o?.id ?: v!!.id
+    val uri = Uri.parse(o?.uri ?: v!!.uri)
+    val from = v?.trimStartMs ?: 0L
+    val to = v?.trimEndMs ?: o!!.durationMs
+    val old = cutoutOf(id) ?: return
+    pause()
+    cutoutJob = viewModelScope.launch {
+        val app = getApplication<Application>()
+        try {
+            val isImage = v?.isImage ?: withContext(Dispatchers.IO) { MediaProbe.probe(app, uri).isImage }
+            if (AutoCutout.covers(old, from, if (isImage) from else to)) {
+                updateCutout(id) { it.copy(removeBg = true) }
+            } else {
+                if (!isImage && to - from > 60_000) {
+                    say("Trim to 60 s or less first")
+                    return@launch
+                }
+                cutoutProgress = 0f
+                val dir = withContext(Dispatchers.Default) {
+                    AutoCutout.process(app, uri, isImage, from, to) { p, step ->
+                        cutoutProgress = p
+                        cutoutStep = step
+                    }
+                }
+                updateCutout(id) { it.copy(removeBg = true, dir = dir.absolutePath, startMs = from, endMs = to) }
+                announce("Background removed")
+            }
+            cutoutEditId = id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say("Couldn't remove the background")
+        } finally {
+            cutoutProgress = null
+        }
+    }
+}
+
+fun cancelCutout() {
+    cutoutJob?.cancel()
+    cutoutProgress = null
+}
+
+/** Moves a main-track clip after it was dragged [dxMs] along the timeline. */
+fun moveClip(id: String, dxMs: Float) {
+    val clips = project.videoClips
+    val from = clips.indexOfFirst { it.id == id }
+    if (from < 0) return
+    val centers = videoOffsets.mapIndexed { i, start -> start + clips[i].durationMs / 2f }
+    val target = centers[from] + dxMs
+    val to = centers.indices.count { it != from && centers[it] < target }
+    if (to == from) return
+    change { p -> p.copy(videoClips = p.videoClips.toMutableList().also { it.add(to, it.removeAt(from)) }) }
+    announce("Clip moved")
 }
 
 private inline fun tracked(label: String, block: () -> Unit) {

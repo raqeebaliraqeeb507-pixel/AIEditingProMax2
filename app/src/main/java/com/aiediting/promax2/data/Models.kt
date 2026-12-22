@@ -48,9 +48,21 @@ enum class EffectPreset(val label: String) {
 data class Adjustments(
     val brightness: Float = 0f,
     val contrast: Float = 1f,
-    val saturation: Float = 1f
+    val saturation: Float = 1f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val temperature: Float = 0f,
+    val tint: Float = 0f
 ) {
-    val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f
+    val isToneNeutral: Boolean get() = highlights == 0f && shadows == 0f && temperature == 0f && tint == 0f
+    val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f && isToneNeutral
+
+    /** (gain, offset in 0..255) for r, g, b; shared by preview and export. */
+    fun tone(): List<Pair<Float, Float>> {
+        val base = (1f + 0.3f * highlights) * (1f - 0.25f * shadows)
+        val lift = 63.75f * shadows
+        return listOf(1f + 0.2f * temperature, 1f - 0.2f * tint, 1f - 0.2f * temperature).map { base * it to lift * it }
+    }
 }
 
 enum class ClipTransition(val label: String, val xfade: String? = null) {
@@ -58,6 +70,19 @@ enum class ClipTransition(val label: String, val xfade: String? = null) {
 }
 
 enum class VoiceEffect(val label: String) { NONE("None"), DEEP("Deep"), CHIPMUNK("Chipmunk"), ROBOT("Robot"), ECHO("Echo") }
+
+/** Background removal settings. [dir] holds frames sampled from source time [startMs] to [endMs]. */
+data class Cutout(
+    val removeBg: Boolean = false,
+    val bgFeather: Float = 0.3f,
+    /** 0 none, 1 cyan glow, 2 white glow. */
+    val cutoutOutline: Int = 0,
+    /** "transparent", "blur" or "#RRGGBB". */
+    val bgFillColor: String = "transparent",
+    val dir: String = "",
+    val startMs: Long = 0L,
+    val endMs: Long = 0L
+)
 
 /** [timeMs] is relative to the overlay's start. */
 data class OverlayKeyframe(val timeMs: Long, val posX: Float, val posY: Float, val scale: Float, val rotationDeg: Float)
@@ -76,7 +101,8 @@ data class VideoClip(
     val rotationDeg: Int = 0,
     val mirrorH: Boolean = false,
     val volume: Float = 1f,
-    val muted: Boolean = false
+    val muted: Boolean = false,
+    val cutout: Cutout = Cutout()
 ) {
     val transitionMs: Long get() = minOf(500L, durationMs / 2)
     /** Length of the trimmed source section, before speed is applied. */
@@ -134,7 +160,8 @@ data class OverlayClip(
     val font: Int = 0,
     val scale: Float = 1f,
     val rotationDeg: Float = 0f,
-    val keyframes: List<OverlayKeyframe> = emptyList()
+    val keyframes: List<OverlayKeyframe> = emptyList(),
+    val cutout: Cutout = Cutout()
     ) {
     val endMs: Long get() = startMs + durationMs
 

@@ -1,50 +1,67 @@
 package com.aiediting.promax2.data
 
 import android.content.Context
+import androidx.core.util.AtomicFile
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
-/** Persists projects as a JSON array in SharedPreferences. Small, dependency-free, good enough for a foundation. */
+/** One atomically written JSON file per project in filesDir/projects. */
 class ProjectRepository(context: Context) {
 
-    private val prefs = context.applicationContext
-        .getSharedPreferences("projects_store", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val dir = File(app.filesDir, "projects").apply { mkdirs() }
 
-    @Synchronized
-    fun loadAll(): List<Project> {
-        val raw = prefs.getString(KEY, null) ?: return emptyList()
-        return runCatching {
+    init { migrate() }
+
+    private fun file(id: String) = AtomicFile(File(dir, "$id.json"))
+
+    private fun read(id: String): Project? =
+        runCatching { JSONObject(String(file(id).readFully())).toProject() }.getOrNull()
+
+    private fun write(p: Project): Boolean {
+        val f = file(p.id)
+        val out = runCatching { f.startWrite() }.getOrNull() ?: return false
+        return try {
+            out.write(p.toJson().toString().toByteArray())
+            f.finishWrite(out)
+            true
+        } catch (e: Exception) {
+            f.failWrite(out)
+            false
+        }
+    }
+
+    /** Moves projects from the old SharedPreferences array; keeps it if anything fails. */
+    private fun migrate() = synchronized(LOCK) {
+        val prefs = app.getSharedPreferences("projects_store", Context.MODE_PRIVATE)
+        val raw = prefs.getString("projects_json", null) ?: return@synchronized
+        val ok = runCatching {
             val arr = JSONArray(raw)
-            (0 until arr.length()).map { arr.getJSONObject(it).toProject() }
-        }.getOrDefault(emptyList()).sortedByDescending { it.updatedAt }
+            (0 until arr.length()).map { write(arr.getJSONObject(it).toProject()) }.all { it }
+        }.getOrDefault(false)
+        if (ok) prefs.edit().remove("projects_json").apply()
     }
 
-    @Synchronized
-    fun get(id: String): Project? = loadAll().firstOrNull { it.id == id }
+    fun loadAll(): List<Project> = synchronized(LOCK) {
+        dir.list().orEmpty().map { it.removeSuffix(".bak") }.filter { it.endsWith(".json") }.distinct()
+            .mapNotNull { read(it.removeSuffix(".json")) }.sortedByDescending { it.updatedAt }
+    }
 
-    @Synchronized
+    fun get(id: String): Project? = synchronized(LOCK) { read(id) }
+
     fun upsert(project: Project) {
-        val others = loadAll().filter { it.id != project.id }
-        persist(others + project)
+        synchronized(LOCK) { write(project) }
     }
 
-    @Synchronized
-    fun delete(id: String) {
-        persist(loadAll().filter { it.id != id })
-    }
+    fun delete(id: String) = synchronized(LOCK) { file(id).delete() }
 
-    @Synchronized
     fun rename(id: String, newName: String) {
         val p = get(id) ?: return
         upsert(p.copy(name = newName, updatedAt = System.currentTimeMillis()))
     }
 
-    private fun persist(list: List<Project>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(KEY, arr.toString()).apply()
-    }
-
     private companion object {
-        const val KEY = "projects_json"
+        val LOCK = Any()
     }
 }

@@ -40,6 +40,13 @@ floatArrayOf(
 if (!adj.isNeutral) {
 m.postConcat(ColorMatrix().apply { setSaturation(adj.saturation) })
 m.postConcat(contrastBrightness(adj.contrast, adj.brightness))
+val (r, g, b) = adj.tone()
+m.postConcat(ColorMatrix(floatArrayOf(
+    r.first, 0f, 0f, 0f, r.second,
+    0f, g.first, 0f, 0f, g.second,
+    0f, 0f, b.first, 0f, b.second,
+    0f, 0f, 0f, 1f, 0f
+)))
 }
 if (enhance) {
 // AI Enhance: richer colour, punchier contrast, lifted shadows (+ sharpen shader in the preview).
@@ -82,6 +89,10 @@ FilterPreset.VINTAGE -> out +=
 if (!adj.isNeutral) {
 out += "eq=brightness=${f(adj.brightness)}:contrast=${f(adj.contrast)}:saturation=${f(adj.saturation)}"
 }
+if (!adj.isToneNeutral) {
+    val (r, g, b) = adj.tone().map { "'clip(val*${f(it.first)}+(${f(it.second)}),0,255)'" }
+    out += "lutrgb=r=$r:g=$g:b=$b"
+}
 when (effect) {
 EffectPreset.NONE -> Unit
 EffectPreset.BLUR -> out += "gblur=sigma=6"
@@ -96,4 +107,5 @@ out += "unsharp=5:5:1.2:5:5:0.0"
 return out
 }
 }
+
 
