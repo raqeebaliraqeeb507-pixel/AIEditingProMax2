@@ -1,4 +1,6 @@
 package com.aiediting.promax2.ui.editor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -258,6 +260,7 @@ if (!fullscreen) PreviewCanvas(vm)
 if (!fullscreen) VoiceFab(vm)
 }
 ControlsRow(vm, onFullscreen = { fullscreen = true })
+OpacityRow(vm)
 TimelinePanel(
 vm = vm,
 onAddMedia = { pickMedia() },
@@ -488,6 +491,14 @@ tint = Color.Black, modifier = Modifier.size(28.dp)
 }
 }
 @Composable
+private fun OpacityRow(vm: EditorViewModel) {
+val value = vm.selectedOpacity ?: return
+Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+Text("Opacity ${(value * 100).toInt()}%", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(88.dp))
+Slider(value = value, onValueChange = { vm.setOpacity(it) }, modifier = Modifier.weight(1f).height(28.dp))
+}
+}
+@Composable
 private fun ControlsRow(vm: EditorViewModel, onFullscreen: () -> Unit) {
 Row(
 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
@@ -498,6 +509,14 @@ IconButton(onClick = { vm.undo() }, enabled = vm.canUndo) {
 Icon(Icons.Filled.Undo, "Undo", tint = if (vm.canUndo) Color.White else Color(0xFF555555))
 }
 PlayButton(vm)
+IconButton(onClick = { vm.toggleKeyframe() }, enabled = vm.canKeyframe) {
+val on = vm.hasKeyframeAtPlayhead
+Text("◆", fontSize = 20.sp, color = when {
+on -> EditorColors.Cyan
+vm.canKeyframe -> Color.White
+else -> Color(0xFF555555)
+}, modifier = Modifier.semantics { contentDescription = if (on) "Remove keyframe" else "Add keyframe" })
+}
 IconButton(onClick = { vm.redo() }, enabled = vm.canRedo) {
 Icon(Icons.Filled.Redo, "Redo", tint = if (vm.canRedo) Color.White else Color(0xFF555555))
 }

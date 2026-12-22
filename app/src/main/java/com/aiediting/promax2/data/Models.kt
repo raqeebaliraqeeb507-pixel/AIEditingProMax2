@@ -85,7 +85,24 @@ data class Cutout(
 )
 
 /** [timeMs] is relative to the overlay's start. */
-data class OverlayKeyframe(val timeMs: Long, val posX: Float, val posY: Float, val scale: Float, val rotationDeg: Float)
+data class OverlayKeyframe(
+    val timeMs: Long, val posX: Float, val posY: Float, val scale: Float, val rotationDeg: Float, val opacity: Float = 1f
+)
+
+/** Pose at [localMs]: smoothstep between keyframes (same curve as export), or [base] when there are none. */
+fun List<OverlayKeyframe>.sample(localMs: Long, base: OverlayKeyframe): OverlayKeyframe {
+    if (isEmpty()) return base.copy(timeMs = localMs)
+    val i = indexOfLast { it.timeMs <= localMs }
+    if (i < 0) return first().copy(timeMs = localMs)
+    if (i == lastIndex) return last().copy(timeMs = localMs)
+    val a = this[i]
+    val b = this[i + 1]
+    val u = (localMs - a.timeMs).toFloat() / (b.timeMs - a.timeMs)
+    val s = u * u * (3 - 2 * u)
+    fun mix(x: Float, y: Float) = x + (y - x) * s
+    return OverlayKeyframe(localMs, mix(a.posX, b.posX), mix(a.posY, b.posY), mix(a.scale, b.scale),
+        mix(a.rotationDeg, b.rotationDeg), mix(a.opacity, b.opacity))
+}
 
 /** A clip on the main video track (a video, or a still image shown for [durationMs]). */
 data class VideoClip(
@@ -102,8 +119,24 @@ data class VideoClip(
     val mirrorH: Boolean = false,
     val volume: Float = 1f,
     val muted: Boolean = false,
-    val cutout: Cutout = Cutout()
+    val cutout: Cutout = Cutout(),
+    /** Free transform; posX/posY are the picture's center as fractions of the canvas. */
+    val posX: Float = 0.5f,
+    val posY: Float = 0.5f,
+    val scale: Float = 1f,
+    val angleDeg: Float = 0f,
+    val opacity: Float = 1f,
+    /** Times are relative to the clip's start on the timeline. */
+    val keyframes: List<OverlayKeyframe> = emptyList()
 ) {
+    val basePose: OverlayKeyframe get() = OverlayKeyframe(0L, posX, posY, scale, angleDeg, opacity)
+    fun poseAt(localMs: Long): OverlayKeyframe = keyframes.sample(localMs, basePose)
+    fun shiftKeys(byMs: Long) = copy(keyframes = keyframes.map { it.copy(timeMs = it.timeMs - byMs) })
+
+    companion object {
+        val NEUTRAL = OverlayKeyframe(0L, 0.5f, 0.5f, 1f, 0f, 1f)
+    }
+
     val transitionMs: Long get() = minOf(500L, durationMs / 2)
     /** Length of the trimmed source section, before speed is applied. */
     val sourceSpanMs: Long get() = trimEndMs - trimStartMs
@@ -160,25 +193,16 @@ data class OverlayClip(
     val font: Int = 0,
     val scale: Float = 1f,
     val rotationDeg: Float = 0f,
+    val opacity: Float = 1f,
     val keyframes: List<OverlayKeyframe> = emptyList(),
     val cutout: Cutout = Cutout()
     ) {
     val endMs: Long get() = startMs + durationMs
 
-    /** Pose at [localMs] after the overlay's start; smoothstep between keyframes (same curve as export). */
-    fun poseAt(localMs: Long): OverlayKeyframe {
-        val k = keyframes
-        if (k.isEmpty()) return OverlayKeyframe(localMs, posX, posY, scale, rotationDeg)
-        val i = k.indexOfLast { it.timeMs <= localMs }
-        if (i < 0) return k.first()
-        if (i == k.lastIndex) return k.last()
-        val a = k[i]
-        val b = k[i + 1]
-        val u = (localMs - a.timeMs).toFloat() / (b.timeMs - a.timeMs)
-        val s = u * u * (3 - 2 * u)
-        fun mix(x: Float, y: Float) = x + (y - x) * s
-        return OverlayKeyframe(localMs, mix(a.posX, b.posX), mix(a.posY, b.posY), mix(a.scale, b.scale), mix(a.rotationDeg, b.rotationDeg))
-    }
+    val basePose: OverlayKeyframe get() = OverlayKeyframe(0L, posX, posY, scale, rotationDeg, opacity)
+
+    /** Pose at [localMs] after the overlay's start. */
+    fun poseAt(localMs: Long): OverlayKeyframe = keyframes.sample(localMs, basePose)
 
     fun shiftKeys(byMs: Long) = copy(keyframes = keyframes.map { it.copy(timeMs = it.timeMs - byMs) })
 }

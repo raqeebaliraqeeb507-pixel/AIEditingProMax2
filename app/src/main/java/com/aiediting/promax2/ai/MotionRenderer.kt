@@ -1,4 +1,7 @@
 package com.aiediting.promax2.ai
+import kotlin.math.exp
+import android.media.FaceDetector
+import android.graphics.PointF
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -181,9 +184,49 @@ con, 0f, 0f, 0f, t, 0f, con, 0f, 0f, t, 0f, 0f, con, 0f, t, 0f, 0f, 0f, 1f, 0f
 )))
 return m
 }
+/** Mouth position estimated from the largest detected face, or null (then only the head moves). */
+private class Mouth(val x: Float, val y: Float, val eyes: Float)
+private val mouth: Mouth? by lazy {
+    runCatching {
+        val k = minOf(1f, 640f / max(photo.width, photo.height))
+        val sw = (photo.width * k).toInt() / 2 * 2
+        val sh = (photo.height * k).toInt()
+        val scaled = Bitmap.createScaledBitmap(photo, sw, sh, true)
+        val rgb = scaled.copy(Bitmap.Config.RGB_565, false)
+        val faces = arrayOfNulls<FaceDetector.Face>(3)
+        val n = FaceDetector(sw, sh, faces.size).findFaces(rgb, faces)
+        rgb.recycle()
+        if (scaled !== photo) scaled.recycle()
+        faces.take(n).filterNotNull().maxByOrNull { it.eyesDistance() }?.let {
+            val mid = PointF()
+            it.getMidPoint(mid)
+            Mouth(mid.x / k, (mid.y + 1.1f * it.eyesDistance()) / k, it.eyesDistance() / k)
+        }
+    }.getOrNull()
+}
+private fun drawPhoto(c: Canvas, voice: Float) {
+    val m = mouth.takeIf { voice > 0.02f }
+    if (m == null) {
+        c.drawBitmap(photo, 0f, 0f, photoPaint)
+        return
+    }
+    val n = 48
+    val verts = FloatArray((n + 1) * (n + 1) * 2)
+    var i = 0
+    for (row in 0..n) for (col in 0..n) {
+        val x = photo.width * col / n.toFloat()
+        val y = photo.height * row / n.toFloat()
+        val u = (x - m.x) / (0.45f * m.eyes)
+        val v = (y - m.y) / (0.55f * m.eyes)
+        val fall = if (v >= 0f) exp(-v * v) else exp(-9f * v * v)
+        verts[i++] = x
+        verts[i++] = y + voice * 0.14f * m.eyes * exp(-u * u) * fall
+    }
+    c.drawBitmapMesh(photo, n, n, verts, 0, null, 0, photoPaint)
+}
 private fun ease(x: Float): Float { val t = x.coerceIn(0f, 1f); return t * t * (3f - 2f * t) }
 /** @param tNorm 0..1 position in the clip, @param sec real seconds into the clip. */
-fun draw(c: Canvas, tNorm: Float, sec: Float, fadeIn: Boolean = false) {
+fun draw(c: Canvas, tNorm: Float, sec: Float, fadeIn: Boolean = false, voice: Float = 0f) {
 val s = sec * spec.timeScale
 val e = ease(tNorm)
 val zoom = spec.zoomFrom + (spec.zoomTo - spec.zoomFrom) * e
@@ -207,11 +250,11 @@ photoPaint.colorFilter = ColorMatrixColorFilter(baseGrade)
 }
 c.drawColor(Color.BLACK)
 c.save()
-c.translate(w / 2f + tx, h / 2f + ty)
-c.rotate(rollDeg)
-c.scale(cover, cover)
+c.translate(w / 2f + tx, h / 2f + ty - voice * h * 0.004f)
+c.rotate(rollDeg + voice * 0.6f * sin(s * 5.5f))
+c.scale(cover * (1f + 0.004f * voice), cover * (1f + 0.004f * voice))
 c.translate(-photo.width / 2f, -photo.height / 2f)
-c.drawBitmap(photo, 0f, 0f, photoPaint)
+drawPhoto(c, voice)
 glowBitmap?.let { gb ->
 glowPaint.alpha = ((0.35f + 0.15f * sin(s * 2f)) * spec.glow / 0.45f * 255f).toInt().coerceIn(0, 255)
 c.save()

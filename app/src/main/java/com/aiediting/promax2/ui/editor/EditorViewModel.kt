@@ -479,7 +479,7 @@ return say("Move the playhead inside the clip to split it")
 }
 val cut = clip.trimStartMs + (local * clip.speed).toLong()
 val a = clip.copy(trimEndMs = cut)
-val b = clip.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE)
+val b = clip.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE).shiftKeys(local)
 change { p ->
 p.copy(videoClips = p.videoClips.toMutableList().also {
 it[idx] = a
@@ -554,7 +554,7 @@ val (idx, clip) = clipAt(playheadMs) ?: return say("Add a clip first")
 val local = playheadMs - offsetOf(idx)
 if (local < MIN_MS || clip.durationMs - local < MIN_MS) return say("Move the playhead inside the clip")
 val cut = clip.trimStartMs + (local * clip.speed).toLong()
-val updated = if (left) clip.copy(trimStartMs = cut) else clip.copy(trimEndMs = cut)
+val updated = if (left) clip.copy(trimStartMs = cut).shiftKeys(local) else clip.copy(trimEndMs = cut)
 change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == clip.id) updated else it }) }
 selection = Selection(Track.VIDEO, clip.id)
 if (left) seekTo(offsetOf(idx)) else seekTo(playheadMs)
@@ -563,7 +563,8 @@ fun setSpeed(speed: Float) = tracked("Speed ${speed}x") { doSetSpeed(speed) }
 private fun doSetSpeed(speed: Float) {
 val target = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
 if (target.isImage) return say("Speed applies to video clips, not photos")
-change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == target.id) it.copy(speed = speed) else it }) }
+change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == target.id) it.copy(speed = speed,
+    keyframes = it.keyframes.map { k -> k.copy(timeMs = (k.timeMs * it.speed / speed).toLong()) }) else it }) }
 selection = Selection(Track.VIDEO, target.id)
 }
 // ---- Drag handles on the timeline --------------------------------------------------
@@ -575,7 +576,10 @@ val minSrc = (MIN_MS * clip.speed).toLong()
 change("tv:$id:$startSide") { p ->
 p.copy(videoClips = p.videoClips.map { c ->
 if (c.id != id) c
-else if (startSide) c.copy(trimStartMs = (c.trimStartMs + d).clampSafe(0L, c.trimEndMs - minSrc))
+else if (startSide) {
+val nt = (c.trimStartMs + d).clampSafe(0L, c.trimEndMs - minSrc)
+c.copy(trimStartMs = nt).shiftKeys(((nt - c.trimStartMs) / c.speed).toLong())
+}
 else c.copy(trimEndMs = (c.trimEndMs + d).clampSafe(c.trimStartMs + minSrc, c.sourceDurationMs))
 })
 }
@@ -652,39 +656,88 @@ selection = Selection(Track.OVERLAY, o.id)
 }
 fun moveOverlay(id: String, dxFrac: Float, dyFrac: Float) = transformOverlay(id, dxFrac, dyFrac, 1f, 0f)
 
-private fun localTime(o: OverlayClip) = (playheadMs - o.startMs).coerceIn(0L, o.durationMs)
-
 private fun List<OverlayKeyframe>.upsert(k: OverlayKeyframe) =
     (filter { abs(it.timeMs - k.timeMs) > KEY_SNAP_MS } + k).sortedBy { it.timeMs }
 
-/** Drag, pinch and twist. On an animated layer this writes a keyframe at the playhead. */
-fun transformOverlay(id: String, dx: Float, dy: Float, zoom: Float, turn: Float) {
-    change("tf:$id") { p ->
-        p.copy(overlays = p.overlays.map { o ->
-            if (o.id != id) return@map o
-            val now = o.poseAt(localTime(o))
-            val next = now.copy(
-                posX = (now.posX + dx).coerceIn(0.03f, 0.97f), posY = (now.posY + dy).coerceIn(0.03f, 0.97f),
-                scale = (now.scale * zoom).coerceIn(0.2f, 3f), rotationDeg = now.rotationDeg + turn
-            )
-            if (o.keyframes.isEmpty()) o.copy(posX = next.posX, posY = next.posY, scale = next.scale, rotationDeg = next.rotationDeg)
-            else o.copy(keyframes = o.keyframes.upsert(next))
+/** The layer or clip the transform tools act on, with the playhead in its local time. */
+private class Target(val id: String, val overlay: Boolean, val localMs: Long, val keys: List<OverlayKeyframe>, val pose: OverlayKeyframe)
+
+private fun overlayTarget(id: String): Target? {
+    val o = project.overlays.firstOrNull { it.id == id } ?: return null
+    val t = playheadMs - o.startMs
+    return if (t in 0L..o.durationMs) Target(o.id, true, t, o.keyframes, o.poseAt(t)) else null
+}
+
+private fun target(): Target? {
+    val sel = selection
+    if (sel?.track == Track.AUDIO) return null
+    if (sel?.track == Track.OVERLAY) return overlayTarget(sel.id)
+    val c = selectedVideoClip ?: currentVideoClip ?: return null
+    val t = playheadMs - offsetOf(project.videoClips.indexOfFirst { it.id == c.id }.coerceAtLeast(0))
+    return if (t in 0L..c.durationMs) Target(c.id, false, t, c.keyframes, c.poseAt(t)) else null
+}
+
+/** Stores [next]: as a keyframe on an animated item, otherwise as its fixed pose. */
+private fun writePose(t: Target, next: OverlayKeyframe, keys: List<OverlayKeyframe>, key: String? = null) {
+    val fixed = keys.isEmpty()
+    change(key) { p ->
+        if (t.overlay) p.copy(overlays = p.overlays.map { o ->
+            if (o.id != t.id) o
+            else if (fixed) o.copy(keyframes = keys, posX = next.posX, posY = next.posY, scale = next.scale,
+                rotationDeg = next.rotationDeg, opacity = next.opacity)
+            else o.copy(keyframes = keys)
+        }) else p.copy(videoClips = p.videoClips.map { c ->
+            if (c.id != t.id) c
+            else if (fixed) c.copy(keyframes = keys, posX = next.posX, posY = next.posY, scale = next.scale,
+                angleDeg = next.rotationDeg, opacity = next.opacity)
+            else c.copy(keyframes = keys)
         })
     }
 }
 
+private fun edit(t: Target, key: String, f: (OverlayKeyframe) -> OverlayKeyframe) {
+    val next = f(t.pose)
+    writePose(t, next, if (t.keys.isEmpty()) t.keys else t.keys.upsert(next), key)
+}
+
+private fun move(t: Target, dx: Float, dy: Float, zoom: Float, turn: Float) = edit(t, "tf:${t.id}") {
+    it.copy(
+        posX = (it.posX + dx).coerceIn(0.03f, 0.97f), posY = (it.posY + dy).coerceIn(0.03f, 0.97f),
+        scale = (it.scale * zoom).coerceIn(0.2f, 3f), rotationDeg = it.rotationDeg + turn
+    )
+}
+
+/** Drag, pinch and twist. On an animated item this writes a keyframe at the playhead. */
+fun transformOverlay(id: String, dx: Float, dy: Float, zoom: Float, turn: Float) {
+    move(overlayTarget(id) ?: return, dx, dy, zoom, turn)
+}
+
+/** Canvas gesture on whatever is selected (layer or video clip). */
+fun transformSelected(dx: Float, dy: Float, zoom: Float, turn: Float) {
+    if (selection == null) return
+    move(target() ?: return, dx, dy, zoom, turn)
+}
+
+val canKeyframe: Boolean get() = target() != null
+
+/** Opacity of the selected item at the playhead, or null when there is nothing to adjust. */
+val selectedOpacity: Float? get() = if (selection == null) null else target()?.pose?.opacity
+
+fun setOpacity(value: Float) {
+    val t = target() ?: return
+    edit(t, "op:${t.id}") { it.copy(opacity = value.coerceIn(0f, 1f)) }
+}
+
 val hasKeyframeAtPlayhead: Boolean
-    get() = selectedOverlay?.let { o -> o.keyframes.any { abs(it.timeMs - localTime(o)) <= KEY_SNAP_MS } } == true
+    get() = target()?.let { t -> t.keys.any { abs(it.timeMs - t.localMs) <= KEY_SNAP_MS } } == true
 
 fun toggleKeyframe() {
-    val o = selectedOverlay ?: return say("Select a text, sticker or overlay first")
-    val t = localTime(o)
+    pause()
+    val t = target() ?: return say("Move the playhead inside the selected clip")
     val had = hasKeyframeAtPlayhead
-    val pose = o.poseAt(t)
-    val keys = if (had) o.keyframes.filter { abs(it.timeMs - t) > KEY_SNAP_MS } else o.keyframes.upsert(pose)
-    val updated = if (keys.isEmpty()) o.copy(keyframes = keys, posX = pose.posX, posY = pose.posY,
-        scale = pose.scale, rotationDeg = pose.rotationDeg) else o.copy(keyframes = keys)
-    change { p -> p.copy(overlays = p.overlays.map { if (it.id == o.id) updated else it }) }
+    val keys = if (had) t.keys.filter { abs(it.timeMs - t.localMs) > KEY_SNAP_MS } else t.keys.upsert(t.pose)
+    selection = Selection(if (t.overlay) Track.OVERLAY else Track.VIDEO, t.id)
+    writePose(t, t.pose, keys)
     announce(if (had) "Keyframe removed" else "Keyframe added")
 }
 
@@ -818,7 +871,8 @@ fun reverseClip() {
         if (dur <= 0) return@launch say("Couldn't reverse this clip")
         change { p -> p.copy(videoClips = p.videoClips.map {
             if (it.id != t.id) it else it.copy(uri = Uri.fromFile(file).toString(),
-                sourceDurationMs = dur, trimStartMs = 0, trimEndMs = dur, cutout = Cutout())
+                sourceDurationMs = dur, trimStartMs = 0, trimEndMs = dur, cutout = Cutout(),
+                keyframes = it.keyframes.map { k -> k.copy(timeMs = t.durationMs - k.timeMs) }.sortedBy { k -> k.timeMs })
         }) }
         announce("Reversed")
     }
@@ -840,12 +894,13 @@ fun freezeFrame() {
         if (file == null) return@launch say("Couldn't grab that frame")
         val still = VideoClip(uri = Uri.fromFile(file).toString(), name = "Freeze", isImage = true,
             sourceDurationMs = MediaProbe.MAX_IMAGE_DURATION_MS, trimStartMs = 0, trimEndMs = 2000,
-            rotationDeg = c.rotationDeg, mirrorH = c.mirrorH)
+            rotationDeg = c.rotationDeg, mirrorH = c.mirrorH).let { s -> c.poseAt(local).let { p ->
+                s.copy(posX = p.posX, posY = p.posY, scale = p.scale, angleDeg = p.rotationDeg, opacity = p.opacity) } }
         val parts = when {
             local < MIN_MS -> listOf(still, c)
             c.durationMs - local < MIN_MS -> listOf(c, still)
             else -> listOf(c.copy(trimEndMs = cut), still,
-                c.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE))
+                c.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE).shiftKeys(local))
         }
         change { p -> p.copy(videoClips = p.videoClips.flatMap { if (it.id == c.id) parts else listOf(it) }) }
         selection = Selection(Track.VIDEO, still.id)

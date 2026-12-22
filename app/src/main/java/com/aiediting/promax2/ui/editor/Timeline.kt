@@ -1,5 +1,8 @@
 package com.aiediting.promax2.ui.editor
 
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.draw.rotate
+import com.aiediting.promax2.data.OverlayKeyframe
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
@@ -342,6 +345,7 @@ private fun VideoClipItem(vm: EditorViewModel, clip: VideoClip, startMs: Long, s
                     .padding(horizontal = 4.dp)
             )
         }
+        KeyMarkers(clip.keyframes, clip.durationMs, s.pxPerMs)
         if (selected) {
             EdgeHandle(Modifier.align(Alignment.CenterStart), left = true) { dx ->
                 vm.trimVideoEdge(clip.id, true, dx / s.pxPerMs)
@@ -530,6 +534,23 @@ private fun OverlayTrack(vm: EditorViewModel, s: Scale, scrollPx: () -> Float) {
     }
 }
 
+/** Diamonds on a clip bar, one per keyframe inside the clip. */
+@Composable
+private fun BoxScope.KeyMarkers(keys: List<OverlayKeyframe>, durationMs: Long, pxPerMs: Float) {
+    val half = with(LocalDensity.current) { 4.dp.toPx() }
+    keys.filter { it.timeMs in 0L..durationMs }.forEach { k ->
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .offset { IntOffset((k.timeMs * pxPerMs - half).toInt(), 0) }
+                .size(8.dp)
+                .rotate(45f)
+                .background(Color.White)
+                .border(1.dp, Color.Black)
+        )
+    }
+}
+
 @Composable
 private fun OverlayItem(vm: EditorViewModel, o: OverlayClip, s: Scale, modifier: Modifier) {
     val selected = vm.selection?.id == o.id
@@ -564,6 +585,7 @@ private fun OverlayItem(vm: EditorViewModel, o: OverlayClip, s: Scale, modifier:
             color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = if (selected) 20.dp else 8.dp, end = 20.dp)
         )
+        KeyMarkers(o.keyframes, o.durationMs, s.pxPerMs)
         if (selected) {
             EdgeHandle(Modifier.align(Alignment.CenterStart), left = true) { dx ->
                 vm.trimItemEdge(Track.OVERLAY, o.id, true, dx / s.pxPerMs)

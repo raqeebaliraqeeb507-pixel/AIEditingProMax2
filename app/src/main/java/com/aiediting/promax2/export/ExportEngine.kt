@@ -1,5 +1,8 @@
 package com.aiediting.promax2.export
 
+import com.aiediting.promax2.data.VideoClip
+import com.aiediting.promax2.data.sample
+import com.aiediting.promax2.ai.Wav
 import com.aiediting.promax2.data.Cutout
 import com.aiediting.promax2.util.AutoCutout
 import com.aiediting.promax2.data.OverlayClip
@@ -196,11 +199,25 @@ val orient = (if (clip.mirrorH) "hflip," else "") + when (clip.rotationDeg) {
     270 -> "transpose=2,"
     else -> ""
 }
+val posed = clip.keyframes.isNotEmpty() || clip.basePose != VideoClip.NEUTRAL
+val normLabel = if (posed) "[n$i]" else "[b$i]"
 graph += "$vsrc${orient}scale=$w:$h:force_original_aspect_ratio=decrease," +
     "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
     "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
     "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fadeIn$fadeOut," +
-    "fps=$fps,settb=AVTB,format=yuv420p,setsar=1[b$i]"
+    "fps=$fps,settb=AVTB,format=yuv420p,setsar=1$normLabel"
+if (posed) {
+val k = clip.keyframes
+val base = clip.basePose
+val alpha = alphaFx(k, base, 0L, clip.durationMs, fps, "clip$i", work)
+val turns = k.any { it.rotationDeg != 0f } || (k.isEmpty() && base.rotationDeg != 0f)
+val rotate = if (turns) "rotate=a='(${anim(k, 0L, base) { it.rotationDeg }})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none," else ""
+val size = "(${anim(k, 0L, base) { it.scale }})"
+graph += "[n$i]format=rgba,$alpha${rotate}scale=w='max(2,trunc(iw*$size/2)*2)':h='max(2,trunc(ih*$size/2)*2)':eval=frame[pf$i]"
+graph += "color=c=black:s=${w}x$h:r=$fps:d=$dur,settb=AVTB[pb$i]"
+graph += "[pb$i][pf$i]overlay=x='W*(${anim(k, 0L, base) { it.posX }})-w/2':y='H*(${anim(k, 0L, base) { it.posY }})-h/2':" +
+    "eval=frame:shortest=1:format=auto,format=yuv420p,settb=AVTB,setsar=1[b$i]"
+}
 val d = sec(clip.transitionMs)
 val out = if (feedsNext) "[o$i]" else "[v$i]"
 when (clip.transition) {
@@ -230,7 +247,11 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
                     "apad=whole_dur=$dur,atrim=0:$dur,asetpts=PTS-STARTPTS," +
                     "volume=${frac(if (clip.muted) 0f else clip.volume)}[a$i]"
             } else {
-                "anullsrc=r=44100:cl=stereo:d=$dur,aformat=sample_fmts=fltp[a$i]"
+                val silence = File(work, "silence_$i.wav")
+                Wav.writeSilence(silence, clip.durationMs / 1000.0)
+                val silent = inputIndex++
+                args += listOf("-i", silence.absolutePath)
+                "[$silent:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=$dur,atrim=0:$dur[a$i]"
             }
             concatInputs.append("[v$i][a$i]")
         }
@@ -303,11 +324,13 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
                 args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", png.absolutePath)
                 graph += "[$idx:v]format=rgba[src$n]"
             }
-            val size = "(${anim(o) { it.scale }})/${frac(zoom)}"
+            val k = o.keyframes
+            val alpha = alphaFx(k, o.basePose, o.startMs, o.durationMs, fps, "layer$n", work)
+            val size = "(${anim(k, o.startMs, o.basePose) { it.scale }})/${frac(zoom)}"
             val turns = o.rotationDeg != 0f || o.keyframes.any { it.rotationDeg != 0f }
-            val rotate = if (turns) "rotate=a='(${anim(o) { it.rotationDeg }})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none," else ""
-            graph += "[src$n]${rotate}scale=w='max(2,trunc(iw*$size/2)*2)':h='max(2,trunc(ih*$size/2)*2)':eval=frame[sp$n]"
-            graph += "[$vLabel][sp$n]overlay=x='W*(${anim(o) { it.posX }})-w/2':y='H*(${anim(o) { it.posY }})-h/2':" +
+            val rotate = if (turns) "rotate=a='(${anim(k, o.startMs, o.basePose) { it.rotationDeg }})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none," else ""
+            graph += "[src$n]format=rgba,$alpha${rotate}scale=w='max(2,trunc(iw*$size/2)*2)':h='max(2,trunc(ih*$size/2)*2)':eval=frame[sp$n]"
+            graph += "[$vLabel][sp$n]overlay=x='W*(${anim(k, o.startMs, o.basePose) { it.posX }})-w/2':y='H*(${anim(k, o.startMs, o.basePose) { it.posY }})-h/2':" +
                 "eval=frame:eof_action=pass:format=auto:enable='between(t,$s,$e)'[ov$n]"
             vLabel = "ov$n"
         }
@@ -388,16 +411,39 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
         return out.toString()
     }
 
-    /** FFmpeg expression in timeline time `t` for one keyframed value; mirrors OverlayClip.poseAt. */
-    private fun anim(o: OverlayClip, v: (OverlayKeyframe) -> Float): String {
-        val k = o.keyframes
-        if (k.isEmpty()) return frac(v(o.poseAt(0)))
+    /** FFmpeg expression in `t` for one keyframed value; mirrors [sample]. */
+    private fun anim(
+        k: List<OverlayKeyframe>, offsetMs: Long, base: OverlayKeyframe, v: (OverlayKeyframe) -> Float
+    ): String {
+        if (k.isEmpty()) return frac(v(base))
         val expr = StringBuilder(frac(v(k.first())))
         k.zipWithNext { a, b ->
-            val u = "clip((t-${sec(o.startMs + a.timeMs).let { if (it.startsWith("-")) "($it)" else it }})/${sec(b.timeMs - a.timeMs)},0,1)"
+            val u = "clip((t-${sec(offsetMs + a.timeMs).let { if (it.startsWith("-")) "($it)" else it }})/${sec(b.timeMs - a.timeMs)},0,1)"
             expr.append("+(${frac(v(b) - v(a))})*$u*$u*(3-2*$u)")
         }
         return expr.toString()
+    }
+
+    /**
+     * Opacity filter ending with a comma, or "" when fully opaque. colorchannelmixer takes no time
+     * expression, so an animated value is sent frame by frame through sendcmd.
+     */
+    private fun alphaFx(
+        k: List<OverlayKeyframe>, base: OverlayKeyframe, offsetMs: Long, durationMs: Long,
+        fps: Int, tag: String, work: File
+    ): String {
+        val frames = (durationMs * fps / 1000).toInt()
+        val values = (0..frames).map { frac(k.sample(it * 1000L / fps, base).opacity) }
+        val first = values.first()
+        if (values.all { it == first }) return if (first == frac(1f)) "" else "colorchannelmixer=aa=$first,"
+        val commands = File(work, "alpha_$tag.cmd")
+        commands.writeText(buildString {
+            for (f in 1..frames) if (values[f] != values[f - 1]) {
+                val at = String.format(Locale.US, "%.4f", offsetMs / 1000.0 + f.toDouble() / fps - 0.0005)
+                append("$at colorchannelmixer@$tag aa ${values[f]};\n")
+            }
+        })
+        return "sendcmd=f=${commands.absolutePath},colorchannelmixer@$tag=aa=$first,"
     }
 
     private suspend fun runFfmpeg(

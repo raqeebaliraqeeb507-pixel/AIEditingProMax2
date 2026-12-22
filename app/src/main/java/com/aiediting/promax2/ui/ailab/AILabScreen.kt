@@ -1,4 +1,5 @@
 package com.aiediting.promax2.ui.ailab
+import com.aiediting.promax2.ai.ImageToVideoClient
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -204,6 +205,13 @@ placeholder = { Text("rain, slow zoom out, cinematic glow, sad dark mood") },
 modifier = Modifier.fillMaxWidth()
 )
 PromptChips { vm.singlePrompt = (vm.singlePrompt + " " + it).trim() }
+OutlinedTextField(
+value = vm.spokenText,
+onValueChange = { if (it.length <= ImageToVideoClient.MAX_SPOKEN_CHARS) vm.spokenText = it },
+label = { Text("Exact spoken words") },
+supportingText = { Text("${vm.spokenText.length}/${ImageToVideoClient.MAX_SPOKEN_CHARS} · spoken as written, on your phone") },
+modifier = Modifier.fillMaxWidth()
+)
 GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
 }
 // ---------------------------------------------------------------------------------------------

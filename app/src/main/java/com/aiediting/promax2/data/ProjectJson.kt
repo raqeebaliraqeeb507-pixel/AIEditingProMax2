@@ -13,6 +13,9 @@ fun VideoClip.toJson(): JSONObject = JSONObject()
     .put("speed", speed.toDouble())
     .put("transition", transition.name).put("rotationDeg", rotationDeg).put("mirrorH", mirrorH).put("volume", volume.toDouble()).put("muted", muted)
     .put("cutout", cutout.toJson())
+    .put("positionX", posX.toDouble()).put("positionY", posY.toDouble())
+    .put("scale", scale.toDouble()).put("rotation", angleDeg.toDouble()).put("opacity", opacity.toDouble())
+    .put("keyframes", keyframes.toJson())
 
 fun JSONObject.toVideoClip() = VideoClip(
     id = getString("id"), uri = getString("uri"), name = getString("name"),
@@ -22,8 +25,30 @@ fun JSONObject.toVideoClip() = VideoClip(
     transition = enumOr("transition", ClipTransition.NONE),
     rotationDeg = optInt("rotationDeg", 0), mirrorH = optBoolean("mirrorH", false),
     volume = optDouble("volume", 1.0).toFloat(), muted = optBoolean("muted", false),
-    cutout = optJSONObject("cutout").toCutout()
+    cutout = optJSONObject("cutout").toCutout(),
+    posX = optDouble("positionX", 0.5).toFloat(), posY = optDouble("positionY", 0.5).toFloat(),
+    scale = optDouble("scale", 1.0).toFloat(), angleDeg = optDouble("rotation", 0.0).toFloat(),
+    opacity = optDouble("opacity", 1.0).toFloat(), keyframes = optJSONArray("keyframes").toKeyframes()
 )
+
+private fun List<OverlayKeyframe>.toJson() = JSONArray().also { a -> forEach { k ->
+    a.put(JSONObject().put("timeMs", k.timeMs)
+        .put("positionX", k.posX.toDouble()).put("positionY", k.posY.toDouble())
+        .put("scale", k.scale.toDouble()).put("rotation", k.rotationDeg.toDouble())
+        .put("opacity", k.opacity.toDouble()))
+} }
+
+/** Also reads the older posX / posY / rotationDeg keys. */
+private fun JSONArray?.toKeyframes(): List<OverlayKeyframe> = mapObjects { k ->
+    OverlayKeyframe(
+        k.getLong("timeMs"),
+        k.optDouble("positionX", k.optDouble("posX", 0.5)).toFloat(),
+        k.optDouble("positionY", k.optDouble("posY", 0.5)).toFloat(),
+        k.optDouble("scale", 1.0).toFloat(),
+        k.optDouble("rotation", k.optDouble("rotationDeg", 0.0)).toFloat(),
+        k.optDouble("opacity", 1.0).toFloat()
+    )
+}
 
 fun AudioClip.toJson(): JSONObject = JSONObject()
     .put("id", id).put("uri", uri).put("name", name).put("startMs", startMs)
@@ -48,10 +73,8 @@ fun OverlayClip.toJson(): JSONObject = JSONObject()
     .put("posX", posX.toDouble()).put("posY", posY.toDouble())
     .put("style", style).put("font", font).put("cutout", cutout.toJson())
     .put("scale", scale.toDouble()).put("rotationDeg", rotationDeg.toDouble())
-    .put("keyframes", JSONArray().also { a -> keyframes.forEach { k ->
-        a.put(JSONObject().put("timeMs", k.timeMs).put("posX", k.posX.toDouble()).put("posY", k.posY.toDouble())
-            .put("scale", k.scale.toDouble()).put("rotationDeg", k.rotationDeg.toDouble()))
-    } })
+    .put("opacity", opacity.toDouble())
+    .put("keyframes", keyframes.toJson())
 
 fun JSONObject.toOverlayClip() = OverlayClip(
     id = getString("id"), kind = enumOr("kind", OverlayKind.TEXT), label = getString("label"),
@@ -60,11 +83,8 @@ fun JSONObject.toOverlayClip() = OverlayClip(
     posX = optDouble("posX", 0.5).toFloat(), posY = optDouble("posY", 0.5).toFloat(),
     style = optInt("style", 0), font = optInt("font", 0), cutout = optJSONObject("cutout").toCutout(),
     scale = optDouble("scale", 1.0).toFloat(), rotationDeg = optDouble("rotationDeg", 0.0).toFloat(),
-    keyframes = optJSONArray("keyframes")?.let { a -> (0 until a.length()).map { i ->
-        val k = a.getJSONObject(i)
-        OverlayKeyframe(k.getLong("timeMs"), k.getDouble("posX").toFloat(), k.getDouble("posY").toFloat(),
-            k.getDouble("scale").toFloat(), k.getDouble("rotationDeg").toFloat())
-    } } ?: emptyList()
+    opacity = optDouble("opacity", 1.0).toFloat(),
+    keyframes = optJSONArray("keyframes").toKeyframes()
     )
 
 fun Project.toJson(): JSONObject = JSONObject()

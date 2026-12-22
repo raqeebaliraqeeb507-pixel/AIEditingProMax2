@@ -1,4 +1,5 @@
 package com.aiediting.promax2.ui.ailab
+import java.security.MessageDigest
 import android.app.Application
 import android.net.Uri
 import android.graphics.Bitmap
@@ -49,6 +50,8 @@ var aiPrompt by mutableStateOf("")
 // ---- Photo to Video options ----------------------------------------------------------
 var singlePhoto by mutableStateOf<Uri?>(null)
 var singlePrompt by mutableStateOf("")
+/** Spoken verbatim by the on-device voice; blank means a silent video. */
+var spokenText by mutableStateOf("")
 // ---- AI Enhance options ---------------------------------------------------------------
 var enhanceMedia by mutableStateOf<Uri?>(null)
 // ---- Job state -----------------------------------------------------------------------
@@ -146,20 +149,34 @@ error = "Pick a photo first."
 return
 }
 stageSource = photo
-detected = MotionSpec.parse(singlePrompt.ifBlank { "smooth cinematic push-in" }).labels
+val prompt = singlePrompt
+val words = spokenText
+detected = MotionSpec.parse(prompt.ifBlank { "smooth cinematic push-in" }).labels +
+    if (words.isNotBlank()) listOf("Speech") else emptyList()
 launchJob(draft = true) { work ->
+val hash = MessageDigest.getInstance("SHA-256")
+    .digest("$photo\u0000$prompt\u0000$words".toByteArray())
+    .joinToString("") { "%02x".format(it) }
+val cached = File(File(getApplication<Application>().cacheDir, "p2v_cache").apply { mkdirs() }, "$hash.mp4")
+if (cached.length() > 0L) {
+    draftFile = cached
+    return@launchJob Uri.fromFile(cached)
+}
 status = "Analyzing photo..."
 val jpg = withContext(Dispatchers.IO) { exporter.prepareImage(photo, work, "p2v", 1280) }
 val mp4 = i2v.generate(
-jpg, singlePrompt, work,
+jpg, prompt, words, work,
 onFrame = { onFrame(it) },
 onProgress = { progress = it },
 onStatus = { status = it }
 )
-val keep = File(getApplication<Application>().cacheDir, "p2v_${System.currentTimeMillis()}.mp4")
-withContext(Dispatchers.IO) { mp4.copyTo(keep, overwrite = true) }
-draftFile = keep
-Uri.fromFile(keep)
+withContext(Dispatchers.IO) {
+    val partial = File(cached.path + ".part")
+    mp4.copyTo(partial, overwrite = true)
+    check(partial.renameTo(cached)) { "Couldn't save the video" }
+}
+draftFile = cached
+Uri.fromFile(cached)
 }
 }
 private fun launchJob(draft: Boolean = false, block: suspend (File) -> Uri) {

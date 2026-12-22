@@ -106,9 +106,7 @@ modifier
 .pointerInput(Unit) { detectTapGestures { vm.clearSelection() } }
 .pointerInput(Unit) {
     detectTransformGestures { _, pan, zoom, turn ->
-        vm.selectedOverlay?.let {
-            vm.transformOverlay(it.id, pan.x / size.width, pan.y / size.height, zoom, turn)
-        }
+        vm.transformSelected(pan.x / size.width, pan.y / size.height, zoom, turn)
     }
 }
 ) {
@@ -130,8 +128,15 @@ Box(Modifier.fillMaxSize().graphicsLayer { renderEffect = fx }) {
             modifier = Modifier.align(Alignment.Center))
     } else {
         Box(Modifier.fillMaxSize().graphicsLayer {
+            // Read the playhead here so animation only redraws the layer.
+            val start = vm.videoOffsets.getOrElse(vm.project.videoClips.indexOfFirst { it.id == current.id }) { 0L }
+            val pose = current.poseAt((vm.playheadMs - start).coerceIn(0L, current.durationMs))
             val s = if (kind == ClipTransition.ZOOM_IN) 0.6f + 0.4f * progress else 1f
-            scaleX = s; scaleY = s
+            scaleX = s * pose.scale; scaleY = s * pose.scale
+            translationX = (pose.posX - 0.5f) * size.width
+            translationY = (pose.posY - 0.5f) * size.height
+            rotationZ = pose.rotationDeg
+            alpha = pose.opacity
         }) {
             Oriented(current, canvasW, canvasH) {
                 if (current.isImage) {
@@ -343,7 +348,7 @@ val dragModifier = Modifier.pointerInput(o.id) {
 val pose by remember(o) { derivedStateOf { o.poseAt((vm.playheadMs - o.startMs).coerceIn(0L, o.durationMs)) } }
 val frame = if (selected) Modifier.border(1.5.dp, EditorColors.Cyan, RoundedCornerShape(4.dp)) else Modifier
 CenteredAt(pose.posX, pose.posY) {
-Box(Modifier.graphicsLayer { scaleX = pose.scale; scaleY = pose.scale; rotationZ = pose.rotationDeg }) {
+Box(Modifier.graphicsLayer { scaleX = pose.scale; scaleY = pose.scale; rotationZ = pose.rotationDeg; alpha = pose.opacity }) {
 when (o.kind) {
 OverlayKind.TEXT -> Text(
 text = o.label,
