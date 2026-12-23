@@ -1,4 +1,8 @@
 package com.aiediting.promax2.ui.ailab
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import com.aiediting.promax2.ai.ImageToVideoClient
 import android.content.Context
 import android.content.Intent
@@ -190,7 +194,7 @@ val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocum
 if (uri != null) vm.singlePhoto = uri
 }
 Text(
-"Turns one photo into a 5-second video, free and fully on your phone. Describe the motion and every effect you mention is combined: steering turn, rain, snow, fire sparks, zoom in/out, camera walk/pan, shake, slow-mo, cinematic glow, neon, sad/dark mood.",
+"اپنی تصویر سے AI ویڈیو بنائیں۔ پرامپٹ اردو، رومن اردو یا انگلش میں لکھیں۔ تصویر اور پرامپٹ Google Gemini API کو بھیجے جاتے ہیں اور ہر سیکنڈ کی فیس لگ سکتی ہے۔",
 color = EditorColors.TextSecondary, fontSize = 12.sp
 )
 PhotoSlot(
@@ -201,10 +205,14 @@ onClear = { vm.singlePhoto = null }
 OutlinedTextField(
 value = vm.singlePrompt, onValueChange = { vm.singlePrompt = it },
 label = { Text("Describe the motion") },
-placeholder = { Text("rain, slow zoom out, cinematic glow, sad dark mood") },
+placeholder = { Text("camera aahista aage aaye, baal hawa mein hilein") },
 modifier = Modifier.fillMaxWidth()
 )
 PromptChips { vm.singlePrompt = (vm.singlePrompt + " " + it).trim() }
+ChipRow("Duration") {
+ImageToVideoClient.DURATIONS.forEach { d -> LabChip("${d}s", vm.durationSec == d) { vm.durationSec = d } }
+}
+AiSettingsButton(vm)
 OutlinedTextField(
 value = vm.spokenText,
 onValueChange = { if (it.length <= ImageToVideoClient.MAX_SPOKEN_CHARS) vm.spokenText = it },
@@ -213,6 +221,28 @@ supportingText = { Text("${vm.spokenText.length}/${ImageToVideoClient.MAX_SPOKEN
 modifier = Modifier.fillMaxWidth()
 )
 GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
+if (vm.translatedPrompt.isNotEmpty()) {
+Text("API کو بھیجا گیا پرامپٹ:\n${vm.translatedPrompt}", color = Color.White, fontSize = 12.sp)
+}
+}
+@Composable
+private fun AiSettingsButton(vm: AILabViewModel) {
+var open by remember { mutableStateOf(false) }
+var key by remember { mutableStateOf("") }
+OutlinedButton(onClick = { key = vm.apiKey; open = true }) { Text("AI Settings", color = EditorColors.Cyan) }
+if (open) AlertDialog(
+onDismissRequest = { open = false },
+title = { Text("AI Settings") },
+text = {
+OutlinedTextField(
+value = key, onValueChange = { key = it }, singleLine = true,
+label = { Text("Gemini API key") },
+visualTransformation = PasswordVisualTransformation()
+)
+},
+confirmButton = { TextButton(onClick = { vm.saveApiKey(key); open = false }) { Text("Save") } },
+dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } }
+)
 }
 // ---------------------------------------------------------------------------------------------
 //  AI Enhance Video
@@ -412,6 +442,7 @@ Text(
 it, color = EditorColors.Danger, fontSize = 12.sp,
 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(EditorColors.Surface).padding(12.dp)
 )
+if (vm.apiFailed) AiSettingsButton(vm)
 }
 vm.resultUri?.let { uri ->
 if (vm.resultDraft) {

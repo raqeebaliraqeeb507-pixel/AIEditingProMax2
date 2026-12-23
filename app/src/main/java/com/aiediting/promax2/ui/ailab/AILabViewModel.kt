@@ -1,4 +1,6 @@
 package com.aiediting.promax2.ui.ailab
+import android.graphics.BitmapFactory
+import android.content.Context
 import java.security.MessageDigest
 import android.app.Application
 import android.net.Uri
@@ -52,6 +54,21 @@ var singlePhoto by mutableStateOf<Uri?>(null)
 var singlePrompt by mutableStateOf("")
 /** Spoken verbatim by the on-device voice; blank means a silent video. */
 var spokenText by mutableStateOf("")
+var durationSec by mutableIntStateOf(5)
+/** The English prompt that was actually sent to the video API. */
+var translatedPrompt by mutableStateOf("")
+private set
+var apiFailed by mutableStateOf(false)
+private set
+private val keys = app.getSharedPreferences("video_api", Context.MODE_PRIVATE)
+var apiKey by mutableStateOf(keys.getString("gemini_key", "").orEmpty())
+private set
+fun saveApiKey(value: String) {
+    apiKey = value.trim()
+    keys.edit().putString("gemini_key", apiKey).apply()
+    error = null
+    apiFailed = false
+}
 // ---- AI Enhance options ---------------------------------------------------------------
 var enhanceMedia by mutableStateOf<Uri?>(null)
 // ---- Job state -----------------------------------------------------------------------
@@ -90,6 +107,8 @@ previewFrame = b.asImageBitmap()
 fun clearResult() {
 resultUri = null
 error = null
+apiFailed = false
+translatedPrompt = ""
 resultDraft = false
 previewFrame = null
 }
@@ -149,31 +168,51 @@ error = "Pick a photo first."
 return
 }
 stageSource = photo
-val prompt = singlePrompt
+val prompt = singlePrompt.trim()
 val words = spokenText
-detected = MotionSpec.parse(prompt.ifBlank { "smooth cinematic push-in" }).labels +
-    if (words.isNotBlank()) listOf("Speech") else emptyList()
+val seconds = durationSec
+val key = apiKey
+translatedPrompt = ""
+detected = listOf("${seconds}s") + if (words.isNotBlank()) listOf("Speech") else emptyList()
 launchJob(draft = true) { work ->
 val hash = MessageDigest.getInstance("SHA-256")
-    .digest("$photo\u0000$prompt\u0000$words".toByteArray())
+    .digest("omni\u0000$photo\u0000$prompt\u0000$words\u0000$seconds".toByteArray())
     .joinToString("") { "%02x".format(it) }
-val cached = File(File(getApplication<Application>().cacheDir, "p2v_cache").apply { mkdirs() }, "$hash.mp4")
+val root = File(getApplication<Application>().cacheDir, "p2v_cache").apply { mkdirs() }
+val cached = File(root, "$hash.mp4")
+val english = File(root, "$hash.txt")
 if (cached.length() > 0L) {
+    translatedPrompt = if (english.exists()) english.readText() else ""
     draftFile = cached
     return@launchJob Uri.fromFile(cached)
 }
-status = "Analyzing photo..."
+status = "Translating your prompt..."
+progress = -1f
+// A retry reuses the saved translation, so finished clips still match it.
+translatedPrompt = when {
+    english.exists() -> english.readText()
+    prompt.isEmpty() -> "Subtle natural motion with a slow cinematic push-in"
+    else -> i2v.translate(key, prompt)
+}
+english.writeText(translatedPrompt)
 val jpg = withContext(Dispatchers.IO) { exporter.prepareImage(photo, work, "p2v", 1280) }
+val segments = File(root, hash)
 val mp4 = i2v.generate(
-jpg, prompt, words, work,
-onFrame = { onFrame(it) },
-onProgress = { progress = it },
-onStatus = { status = it }
+    key, jpg, translatedPrompt, words, seconds, segments, work,
+    onFrame = { b -> viewModelScope.launch { onFrame(b) } },
+    onProgress = { progress = it },
+    onStatus = { status = it }
 )
+outputAspect = withContext(Dispatchers.IO) {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(jpg.absolutePath, o)
+    if (o.outWidth > o.outHeight * 1.1f) 16f / 9f else 9f / 16f
+}
 withContext(Dispatchers.IO) {
     val partial = File(cached.path + ".part")
     mp4.copyTo(partial, overwrite = true)
     check(partial.renameTo(cached)) { "Couldn't save the video" }
+    segments.deleteRecursively()
 }
 draftFile = cached
 Uri.fromFile(cached)
@@ -183,6 +222,7 @@ private fun launchJob(draft: Boolean = false, block: suspend (File) -> Uri) {
 if (running) return
 running = true
 error = null
+apiFailed = false
 resultUri = null
 resultDraft = false
 publishedUri = null
@@ -200,6 +240,7 @@ status = if (draft) "Your video is ready." else "Done. Saved to Movies/AIEditing
 throw e
 } catch (e: Throwable) {
 error = e.message ?: e.javaClass.simpleName
+apiFailed = e is ImageToVideoClient.ApiException
 } finally {
 work.deleteRecursively()
 running = false
