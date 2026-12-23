@@ -41,16 +41,37 @@ Fixed (non-replaceable) clips and covers currently keep local `content://` URIs,
 the device that published them. Uploading them to Storage in `publish` is the one required change
 before sharing between users.
 
-## 4. Security rules (starting point)
+## 4. Security rules
+Enable Authentication -> Anonymous, Firestore and Storage.
 ```
+// Firestore
+match /creators/{uid} { allow read: if true; allow write: if request.auth.uid == uid; }
 match /templates/{id} {
   allow read: if true;
-  allow create: if request.auth != null && request.resource.data.creatorId == request.auth.uid;
-  allow update, delete: if request.auth != null && resource.data.creatorId == request.auth.uid;
+  allow create: if request.auth != null && request.resource.data.owner == request.auth.uid;
+  allow update: if request.auth != null && (resource.data.owner == request.auth.uid ||
+    (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uses'])
+      && request.resource.data.uses == resource.data.uses + 1));
+  allow delete: if request.auth != null && resource.data.owner == request.auth.uid;
 }
-match /creators/{uid} { allow read: if true; allow write: if request.auth.uid == uid; }
+// Storage
+match /{root}/{uid}/{path=**} {
+  allow read: if root in ['templates', 'avatars'];
+  allow write: if root in ['templates', 'avatars'] && request.auth.uid == uid;
+}
 ```
-`uses` increments from other users need a Cloud Function or a separate `uses/{templateId}/events` write path.
 
-## 5. Swap
-In `ServiceLocator.init`, replace the two `Local*` constructors with the Firebase classes.
+## 5. Wiring
+`ServiceLocator.init` uses `FirebaseRepositories.kt` when `google-services.json` is present, else local.
+
+Gradle (`app/build.gradle.kts`; declare the plugin `com.google.gms.google-services` 4.4.2 `apply false` in the root file):
+```
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-storage")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
+}
+```

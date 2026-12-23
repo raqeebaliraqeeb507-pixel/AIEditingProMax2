@@ -57,8 +57,11 @@ object ServiceLocator {
     fun init(context: Context) {
         if (::accounts.isInitialized) return
         val app = context.applicationContext
-        accounts = LocalAccountRepository(app)
-        templates = CloudTemplateRepository(LocalTemplateRepository(app), SettingsStore(app))
+        val localAccounts = LocalAccountRepository(app)
+        val localTemplates = CloudTemplateRepository(LocalTemplateRepository(app), SettingsStore(app))
+        val firebase = firebaseReady(app)
+        accounts = if (firebase) FirebaseAccountRepository(localAccounts) else localAccounts
+        templates = if (firebase) FirebaseTemplateRepository(app, localTemplates) else localTemplates
     }
 }
 

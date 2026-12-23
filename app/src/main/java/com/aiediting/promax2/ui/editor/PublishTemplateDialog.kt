@@ -114,7 +114,7 @@ fun PublishTemplateDialog(vm: EditorViewModel, onDismiss: () -> Unit) {
                     "The package stores clip durations and speeds, filter and adjustments, effect, " +
                         "${project.overlays.size - skipped} text/sticker layers and ${project.beatMarkersMs.size} beat markers." +
                         (if (skipped > 0) " $skipped media overlay(s) are not included." else "") +
-                        " Clips you keep fixed stay on this device until cloud sharing is connected.",
+                        " If cloud sharing is on, your profile, cover and fixed clips are uploaded and visible to everyone.",
                     color = EditorColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp)
                 )
             }
