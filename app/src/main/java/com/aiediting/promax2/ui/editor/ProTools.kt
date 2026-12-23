@@ -1,5 +1,22 @@
 package com.aiediting.promax2.ui.editor
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import com.aiediting.promax2.data.OverlayKind
+import android.graphics.RectF
+import android.graphics.Bitmap
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -71,6 +88,7 @@ private val QUICK_COMMANDS = listOf(
 fun BoxScope.VoiceFab(vm: EditorViewModel) {
     val context = LocalContext.current
     var listening by remember { mutableStateOf(false) }
+    var language by remember { mutableStateOf("en-US") }
     var barOpen by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     val recognizer = remember {
@@ -82,9 +100,14 @@ fun BoxScope.VoiceFab(vm: EditorViewModel) {
         onDispose { runCatching { recognizer?.destroy() } }
     }
 
+    TextButton(
+        onClick = { language = if (language == "en-US") "ur-PK" else "en-US" },
+        modifier = Modifier.align(Alignment.BottomStart)
+    ) { Text(if (language == "en-US") "EN" else "اردو", color = EditorColors.Cyan) }
+
     fun run(cmd: String) {
         val c = cmd.trim()
-        if (c.isNotEmpty()) vm.handleVoiceCommand(c)
+        if (c.isNotEmpty()) vm.handleVoiceCommand(urduToCommand(c))
         text = ""
     }
 
@@ -120,7 +143,8 @@ fun BoxScope.VoiceFab(vm: EditorViewModel) {
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         runCatching { r.startListening(intent) }.onFailure {
             listening = false
@@ -261,4 +285,89 @@ internal fun ProFxPanel(vm: EditorViewModel) {
             modifier = Modifier.padding(start = 14.dp, top = 4.dp)
         )
     }
+}
+
+/** Maps Urdu-script and Roman Urdu phrases to the English commands. Other input is returned unchanged. */
+fun urduToCommand(raw: String): String {
+    val t = raw.lowercase().trim()
+    // Typed English text commands keep their wording.
+    if (t.startsWith("add ") || t.startsWith("write")) return raw
+    Regex("^(?:لکھو|لکھیں|likho)\\s+(.+)$|^(.+?)\\s+(?:لکھو|لکھیں|likho)$").find(t)?.let { m ->
+        return "add text " + m.groupValues[1].ifBlank { m.groupValues[2] }
+    }
+    fun has(pattern: String) = Regex(pattern).containsMatchIn(t)
+    val background = has("بیک ?گرا|پس منظر|\\bbackground\\b")
+    val blur = has("بلر|دھندل|\\bdhundh?la\\b|\\bblur\\b")
+    return when {
+        background && blur -> "background blur"
+        // "Remove background" must never fall through to deleting the clip.
+        background && has("ہٹا|مٹا|\\bhata") -> "background"
+        has("کیپشن|سب ?ٹائٹل") -> if (has("رومن")) "roman urdu captions" else "urdu captions"
+        has("سلو موشن|آہستہ|\\ba?ahista\\b") -> "speed 0.5x"
+        has("تیز|\\btez\\b") -> "speed 2x"
+        blur -> "blur"
+        has("کاٹ|تقسیم|\\bkaa?t(o|ein)?\\b") -> "split"
+        has("ڈیلیٹ|حذف|مٹا|ہٹا|\\b(mitao|hatao|hata do)\\b") -> "delete"
+        has("واپس|انڈو|\\bwapas\\b") -> "undo"
+        has("دوبارہ|\\bdobara\\b") -> "redo"
+        has("کاپی|نقل|\\bnaqal\\b") -> "duplicate"
+        has("روک|\\bro(ko|k do)\\b") -> "pause"
+        has("چلا|پلے|\\bchala(o|ein)\\b") -> "play"
+        has("ایکسپورٹ|محفوظ|\\bmehfooz\\b") -> "export"
+        has("سنیما|سینما") -> "cinematic"
+        has("گرم|\\bgaram\\b") -> "warm filter"
+        has("ٹھنڈ|\\bthanda\\b") -> "cool filter"
+        else -> raw
+    }
+}
+
+/** Drag a box around the subject, then pick the text or sticker that should follow it. */
+@Composable
+fun TrackingDialog(vm: EditorViewModel, onDismiss: () -> Unit) {
+    var frame by remember { mutableStateOf<Bitmap?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var from by remember { mutableStateOf(Offset.Zero) }
+    var to by remember { mutableStateOf(Offset.Zero) }
+    val layers = vm.project.overlays.filter { it.kind != OverlayKind.MEDIA }
+    var target by remember { mutableStateOf(vm.selectedOverlay?.id ?: layers.firstOrNull()?.id) }
+    LaunchedEffect(Unit) { frame = vm.trackingFrame(); loaded = true }
+    val box = RectF(minOf(from.x, to.x), minOf(from.y, to.y), maxOf(from.x, to.x), maxOf(from.y, to.y))
+    val ready = frame != null && target != null && box.width() > 0.03f && box.height() > 0.03f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tracking") },
+        text = {
+            Column {
+                val b = frame
+                when {
+                    b != null -> Box(Modifier.heightIn(max = 280.dp).aspectRatio(b.width / b.height.toFloat()).pointerInput(Unit) {
+                        fun frac(p: Offset) = Offset((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                        detectDragGestures(onDragStart = { from = frac(it); to = from }) { change, _ -> to = frac(change.position) }
+                    }) {
+                        Image(b.asImageBitmap(), null, Modifier.fillMaxSize())
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(EditorColors.Cyan, Offset(box.left * size.width, box.top * size.height),
+                                Size(box.width() * size.width, box.height() * size.height), style = Stroke(3.dp.toPx()))
+                        }
+                    }
+                    loaded -> Text("Select a video clip to track.")
+                    else -> CircularProgressIndicator()
+                }
+                if (layers.isEmpty()) Text("Add a text or sticker first.")
+                LazyRow {
+                    items(layers) { o ->
+                        FilterChip(selected = o.id == target, onClick = { target = o.id },
+                            label = { Text(o.label.take(16)) }, modifier = Modifier.padding(end = 6.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ready, onClick = {
+                vm.startTracking(box, frame!!.width, frame!!.height, target!!)
+                onDismiss()
+            }) { Text("Start tracking") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

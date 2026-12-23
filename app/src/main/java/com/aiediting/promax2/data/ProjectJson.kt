@@ -13,6 +13,7 @@ fun VideoClip.toJson(): JSONObject = JSONObject()
     .put("speed", speed.toDouble())
     .put("transition", transition.name).put("rotationDeg", rotationDeg).put("mirrorH", mirrorH).put("volume", volume.toDouble()).put("muted", muted)
     .put("cutout", cutout.toJson())
+    .put("stabilize", stabilize)
     .put("positionX", posX.toDouble()).put("positionY", posY.toDouble())
     .put("scale", scale.toDouble()).put("rotation", angleDeg.toDouble()).put("opacity", opacity.toDouble())
     .put("keyframes", keyframes.toJson())
@@ -25,7 +26,7 @@ fun JSONObject.toVideoClip() = VideoClip(
     transition = enumOr("transition", ClipTransition.NONE),
     rotationDeg = optInt("rotationDeg", 0), mirrorH = optBoolean("mirrorH", false),
     volume = optDouble("volume", 1.0).toFloat(), muted = optBoolean("muted", false),
-    cutout = optJSONObject("cutout").toCutout(),
+    cutout = optJSONObject("cutout").toCutout(), stabilize = optInt("stabilize", 0),
     posX = optDouble("positionX", 0.5).toFloat(), posY = optDouble("positionY", 0.5).toFloat(),
     scale = optDouble("scale", 1.0).toFloat(), angleDeg = optDouble("rotation", 0.0).toFloat(),
     opacity = optDouble("opacity", 1.0).toFloat(), keyframes = optJSONArray("keyframes").toKeyframes()
@@ -71,6 +72,7 @@ fun OverlayClip.toJson(): JSONObject = JSONObject()
     .put("uri", uri ?: JSONObject.NULL)
     .put("startMs", startMs).put("durationMs", durationMs)
     .put("posX", posX.toDouble()).put("posY", posY.toDouble())
+    .put("bgColor", bgColor).put("bgOpacity", bgOpacity.toDouble()).put("bgRadius", bgRadius.toDouble())
     .put("style", style).put("font", font).put("cutout", cutout.toJson())
     .put("scale", scale.toDouble()).put("rotationDeg", rotationDeg.toDouble())
     .put("opacity", opacity.toDouble())
@@ -81,6 +83,8 @@ fun JSONObject.toOverlayClip() = OverlayClip(
     uri = if (isNull("uri")) null else getString("uri"),
     startMs = getLong("startMs"), durationMs = getLong("durationMs"),
     posX = optDouble("posX", 0.5).toFloat(), posY = optDouble("posY", 0.5).toFloat(),
+    bgColor = optInt("bgColor", 0xFF000000.toInt()),
+    bgOpacity = optDouble("bgOpacity", 0.0).toFloat(), bgRadius = optDouble("bgRadius", 0.3).toFloat(),
     style = optInt("style", 0), font = optInt("font", 0), cutout = optJSONObject("cutout").toCutout(),
     scale = optDouble("scale", 1.0).toFloat(), rotationDeg = optDouble("rotationDeg", 0.0).toFloat(),
     opacity = optDouble("opacity", 1.0).toFloat(),

@@ -40,6 +40,18 @@ object OverlayRenderer {
                 OverlayKind.TEXT -> {
                     paint.textSize = height * TEXT_HEIGHT_FRACTION
                     paint.typeface = typefaceFor(overlay.font)
+                    if (overlay.bgOpacity > 0f) {
+                        val lines = overlay.label.split("\n")
+                        val lh = paint.fontSpacing
+                        val bw = lines.maxOf { paint.measureText(it) } + lh * 0.6f
+                        val bh = lh * lines.size + lh * 0.3f
+                        val box = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = overlay.bgColor
+                            alpha = (overlay.bgOpacity * 255).toInt().coerceIn(0, 255)
+                        }
+                        val r = overlay.bgRadius * lh / 2f
+                        canvas.drawRoundRect(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, r, r, box)
+                    }
                     when (overlay.style) {
                         1 -> { // pop: yellow fill with a thick black outline
                             val stroke = Paint(paint).apply {

@@ -1,4 +1,19 @@
 package com.aiediting.promax2.ui.editor
+import com.aiediting.promax2.data.OverlayClip
+import com.aiediting.promax2.util.OverlayRenderer
+import java.io.File
+import android.graphics.BitmapFactory
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.VideoStable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.heightIn
@@ -257,6 +272,7 @@ Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
 contentAlignment = Alignment.Center
 ) {
 if (!fullscreen) PreviewCanvas(vm)
+if (!fullscreen) TextBoxLayer(vm)
 if (!fullscreen) VoiceFab(vm)
 }
 ControlsRow(vm, onFullscreen = { fullscreen = true })
@@ -326,6 +342,7 @@ properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWi
 ) {
 Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
 PreviewCanvas(vm)
+TextBoxLayer(vm)
 Row(
 Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
 horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -511,7 +528,7 @@ Icon(Icons.Filled.Undo, "Undo", tint = if (vm.canUndo) Color.White else Color(0x
 PlayButton(vm)
 IconButton(onClick = { vm.toggleKeyframe() }, enabled = vm.canKeyframe) {
 val on = vm.hasKeyframeAtPlayhead
-Text("◆", fontSize = 20.sp, color = when {
+Text(if (on) "◆" else "◇", fontSize = 20.sp, color = when {
 on -> EditorColors.Cyan
 vm.canKeyframe -> Color.White
 else -> Color(0xFF555555)
@@ -617,6 +634,8 @@ private fun QuickBar(vm: EditorViewModel, onAddMedia: () -> Unit, open: (Tool) -
         tool(Icons.Filled.Add, "Add clip", onAddMedia)
         tool(Icons.Filled.ContentCut, "Split") { vm.split() }
         tool(Icons.Filled.Speed, "Speed", onSpeed)
+        item { StabilizeButton(vm) }
+        item { TrackingButton(vm) }
         tool(Icons.Filled.Animation, "Transition") { transitions = !transitions }
         tool(Icons.Filled.Person, "Remove BG") { vm.removeBackground() }
         tool(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() }
@@ -665,6 +684,8 @@ item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.SkipPrevious, "Trim left") { vm.trimAtPlayhead(left = true) } }
 item { ToolButton(Icons.Filled.SkipNext, "Trim right") { vm.trimAtPlayhead(left = false) } }
 item { ToolButton(Icons.Filled.Speed, "Speed") { onSpeed() } }
+item { StabilizeButton(vm) }
+item { TrackingButton(vm) }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
 item {
 ToolButton(
@@ -734,7 +755,14 @@ ToolButton(Icons.Filled.Close, "Clear beats", enabled = vm.project.beatMarkersMs
 }
 @Composable
 private fun TextPanel(vm: EditorViewModel, onAddText: () -> Unit, onEditText: () -> Unit) {
+var style by remember { mutableStateOf(false) }
+val selected = vm.selectedOverlay?.takeIf { it.kind == OverlayKind.TEXT }
+Column {
+if (style && selected != null) TextStylePanel(vm, selected)
 ToolRow {
+item { ToolButton(Icons.Filled.Palette, "Style") {
+if (selected == null) vm.announce("Select a text layer first") else style = !style
+} }
 item { ToolButton(Icons.Filled.TextFields, "Add text") { onAddText() } }
 item { ToolButton(Icons.Filled.Edit, "Edit text") { onEditText() } }
 item { ToolButton(Icons.Filled.Diamond, if (vm.hasKeyframeAtPlayhead) "Remove key" else "Add keyframe") { vm.toggleKeyframe() } }
@@ -743,6 +771,7 @@ item { ToolButton(Icons.Filled.ClosedCaption, "Auto captions") { vm.openCaptionD
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
 item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }
+}
 }
 }
 @Composable
@@ -782,6 +811,10 @@ selectedLabelColor = Color.Black
 private fun EffectsPanel(vm: EditorViewModel) {
 Column {
 ToolRow {
+item {
+FilterChip(selected = vm.project.bokeh, onClick = { vm.toggleBokeh() }, label = { Text("Lens · BG blur") },
+modifier = Modifier.padding(horizontal = 4.dp), colors = chipColors())
+}
 items(EffectPreset.values().toList()) { e ->
 FilterChip(
 selected = vm.project.effect == e,
@@ -793,7 +826,7 @@ colors = chipColors()
 }
 }
 Text(
-"Effects preview live on the canvas and are rendered into the export.",
+"Video effects. Lens blur keeps people sharp and blurs the background.",
 color = EditorColors.TextSecondary, fontSize = 11.sp,
 modifier = Modifier.padding(start = 14.dp, top = 6.dp)
 )
@@ -1012,4 +1045,82 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 is Activity -> this
 is ContextWrapper -> baseContext.findActivity()
 else -> null
+}
+
+@Composable
+private fun StabilizeButton(vm: EditorViewModel) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ToolButton(Icons.Filled.VideoStable, "Stabilize") { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val current = (vm.selectedVideoClip ?: vm.currentVideoClip)?.stabilize ?: 0
+            listOf("Off", "Recommended", "Most stable").forEachIndexed { level, label ->
+                DropdownMenuItem(
+                    text = { Text(if (level == current) "✓ $label" else label) },
+                    onClick = { open = false; vm.setStabilize(level) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackingButton(vm: EditorViewModel) {
+    var open by remember { mutableStateOf(false) }
+    ToolButton(Icons.Filled.CenterFocusStrong, "Tracking") { open = true }
+    if (open) TrackingDialog(vm) { open = false }
+}
+
+/** Text -> Style -> Background tab. */
+@Composable
+private fun TextStylePanel(vm: EditorViewModel, o: OverlayClip) {
+    fun set(color: Int = o.bgColor, opacity: Float = o.bgOpacity, radius: Float = o.bgRadius) =
+        vm.setTextBackground(o.id, color, opacity, radius)
+    Column(Modifier.padding(horizontal = 14.dp)) {
+        TabRow(selectedTabIndex = 0) { Tab(selected = true, onClick = {}, text = { Text("Background") }) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            listOf(0xFF000000, 0xFFFFFFFF, 0xFFE53935, 0xFFFFEB3B, 0xFF43A047, 0xFF1E88E5, 0xFF8E24AA).forEach { c ->
+                Box(
+                    Modifier.padding(4.dp).size(26.dp).clip(CircleShape).background(Color(c))
+                        .border(2.dp, if (o.bgColor == c.toInt()) EditorColors.Cyan else Color.Gray, CircleShape)
+                        .clickable { set(color = c.toInt(), opacity = if (o.bgOpacity == 0f) 0.8f else o.bgOpacity) }
+                )
+            }
+        }
+        AdjustSlider("Opacity", o.bgOpacity, 0f..1f) { set(opacity = it) }
+        AdjustSlider("Corner radius", o.bgRadius, 0f..1f) { set(radius = it) }
+    }
+}
+
+/** Draws boxed text with the export renderer on top of the canvas, so preview matches the PNG. */
+@Composable
+private fun TextBoxLayer(vm: EditorViewModel) {
+    val context = LocalContext.current
+    val ph = vm.playheadMs
+    val boxed = vm.project.overlays.filter {
+        it.kind == OverlayKind.TEXT && it.bgOpacity > 0f && ph >= it.startMs && ph < it.endMs
+    }
+    if (boxed.isEmpty()) return
+    BoxWithConstraints(Modifier.aspectRatio(vm.project.aspect.ratio).clipToBounds()) {
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        boxed.forEach { o ->
+            key(o.id) {
+                val image = remember(o.label, o.style, o.font, o.bgColor, o.bgOpacity, o.bgRadius, w, h) {
+                    val file = File(context.cacheDir, "textbox_${o.id}.png")
+                    OverlayRenderer.renderToPng(o.copy(posX = 0.5f, posY = 0.5f), w, h, file)
+                    BitmapFactory.decodeFile(file.absolutePath).asImageBitmap()
+                }
+                val pose = o.poseAt(ph - o.startMs)
+                Image(image, null, Modifier.fillMaxSize().graphicsLayer {
+                    translationX = (pose.posX - 0.5f) * w
+                    translationY = (pose.posY - 0.5f) * h
+                    scaleX = pose.scale
+                    scaleY = pose.scale
+                    rotationZ = pose.rotationDeg
+                    alpha = pose.opacity
+                })
+            }
+        }
+    }
 }

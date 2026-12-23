@@ -1,5 +1,6 @@
 package com.aiediting.promax2.export
 
+import com.aiediting.promax2.util.SubjectBlur
 import com.aiediting.promax2.data.VideoClip
 import com.aiediting.promax2.data.sample
 import com.aiediting.promax2.ai.Wav
@@ -25,7 +26,6 @@ import androidx.exifinterface.media.ExifInterface
 import com.aiediting.promax2.data.OverlayKind
 import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.util.ColorLook
-import com.aiediting.promax2.util.FxMasks
 import com.aiediting.promax2.util.OverlayRenderer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
@@ -74,7 +74,10 @@ class ExportEngine(context: Context) {
                 val work = File(context.cacheDir, "export_${System.currentTimeMillis()}")
                 work.mkdirs()
                 try {
-                    val plan = buildPlan(project, work)
+                    val source = if (project.bokeh) {
+                        project.copy(videoClips = SubjectBlur.apply(context, project.videoClips) { _, _ -> })
+                    } else project
+                    val plan = buildPlan(source, work)
                     val outFile = File(work, "out.mp4")
 
                     // Fast path: the phone's hardware H.264 encoder. Falls back to software encoders if it refuses.
@@ -201,7 +204,13 @@ val orient = (if (clip.mirrorH) "hflip," else "") + when (clip.rotationDeg) {
 }
 val posed = clip.keyframes.isNotEmpty() || clip.basePose != VideoClip.NEUTRAL
 val normLabel = if (posed) "[n$i]" else "[b$i]"
-graph += "$vsrc${orient}scale=$w:$h:force_original_aspect_ratio=decrease," +
+// Crop hides the edges that deshake has to fill in.
+val steady = if (clip.isImage) "" else when (clip.stabilize) {
+    1 -> "format=yuv420p,deshake=rx=32:ry=32:edge=mirror,crop=iw*0.95:ih*0.95,"
+    2 -> "format=yuv420p,deshake=rx=64:ry=64:edge=mirror:blocksize=16:contrast=60,crop=iw*0.9:ih*0.9,"
+    else -> ""
+}
+graph += "$vsrc${orient}${steady}scale=$w:$h:force_original_aspect_ratio=decrease," +
     "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
     "setpts=(PTS-STARTPTS)/$spd,$interp" + "fps=$fps,format=yuv420p," +
     "trim=duration=$dur,setpts=PTS-STARTPTS$motionFx$fadeIn$fadeOut," +
@@ -277,19 +286,6 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             graph += "[vcat]${lookAll.joinToString(",")}[vlook]"
             vLabel = "vlook"
         }
-        if (project.bokeh) {
-            val mask = FxMasks.bokehMask(w, h, File(work, "bokeh_mask.png"))
-            val midx = inputIndex++
-            args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", mask.absolutePath)
-            graph += "[$vLabel]split[bk1][bk2]"
-            graph += "[bk2]gblur=sigma=${maxOf(8, h / 60)}[bkb]"
-            graph += "[$midx:v]scale=$w:$h,format=gray[bkm]"
-            graph += "[bkb]format=yuva420p[bkc]"
-            graph += "[bkc][bkm]alphamerge[bkd]"
-            graph += "[bk1][bkd]overlay=0:0:format=auto:shortest=1[vbok]"
-            vLabel = "vbok"
-        }
-
         // 3) Overlays (text/sticker via PNG, media via picture-in-picture).
         project.overlays.forEachIndexed { n, o ->
             if (o.startMs >= videoDurationMs) return@forEachIndexed

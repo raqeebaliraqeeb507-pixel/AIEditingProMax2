@@ -1,5 +1,12 @@
 package com.aiediting.promax2.util
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.aiediting.promax2.data.VideoClip
+import android.graphics.RectF
+import android.graphics.PointF
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -168,4 +175,114 @@ object AutoCutout {
             if (c.cutoutOutline != 0) save(rim(m, c.cutoutOutline), File(out, name("r", n - first + 1, "png")), true)
         }
     }
+}
+
+/** Template-matching tracker (mean-removed SAD). Box and result are fractions of the oriented frame. */
+object MotionTracker {
+    fun frame(context: Context, uri: Uri, sourceMs: Long, rotationDeg: Int, mirror: Boolean): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            oriented(r, sourceMs, rotationDeg, mirror)
+        } finally {
+            r.release()
+        }
+    }
+
+    private fun oriented(r: MediaMetadataRetriever, ms: Long, rotationDeg: Int, mirror: Boolean): Bitmap? {
+        val b = r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST) ?: return null
+        val m = Matrix().apply {
+            if (mirror) postScale(-1f, 1f)
+            postRotate(rotationDeg.toFloat())
+        }
+        val t = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+        return Bitmap.createScaledBitmap(t, 320, maxOf(1, 320 * t.height / t.width), true)
+    }
+
+    private fun gray(b: Bitmap): IntArray {
+        val px = IntArray(b.width * b.height)
+        b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        for (i in px.indices) px[i] = (Color.red(px[i]) * 3 + Color.green(px[i]) * 6 + Color.blue(px[i])) / 10
+        return px
+    }
+
+    suspend fun track(
+        context: Context, uri: Uri, timesMs: List<Long>, rotationDeg: Int, mirror: Boolean,
+        box: RectF, progress: (Float) -> Unit
+    ): List<PointF> {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(context, uri)
+            val first = checkNotNull(oriented(r, timesMs.first(), rotationDeg, mirror))
+            val w = first.width
+            val h = first.height
+            val bw = (box.width() * w).toInt().coerceIn(8, w)
+            val bh = (box.height() * h).toInt().coerceIn(8, h)
+            var x = (box.left * w).toInt().coerceIn(0, w - bw)
+            var y = (box.top * h).toInt().coerceIn(0, h - bh)
+            val step = maxOf(1, maxOf(bw, bh) / 40)
+            val xs = (0 until bw step step).toList()
+            val ys = (0 until bh step step).toList()
+            fun patch(g: IntArray, px: Int, py: Int): IntArray {
+                val p = IntArray(xs.size * ys.size)
+                var i = 0
+                for (dy in ys) for (dx in xs) p[i++] = g[(py + dy) * w + px + dx]
+                val mean = p.average().toInt()
+                for (k in p.indices) p[k] -= mean
+                return p
+            }
+            var template = patch(gray(first), x, y)
+            return timesMs.mapIndexed { n, t ->
+                coroutineContext.ensureActive()
+                val f = if (n == 0) first else oriented(r, t, rotationDeg, mirror)
+                if (n > 0 && f != null && f.width == w && f.height == h) {
+                    val g = gray(f)
+                    var best = Long.MAX_VALUE
+                    var bx = x
+                    var by = y
+                    for (cy in maxOf(0, y - 32)..minOf(h - bh, y + 32) step 2)
+                        for (cx in maxOf(0, x - 32)..minOf(w - bw, x + 32) step 2) {
+                            val p = patch(g, cx, cy)
+                            var sum = 0L
+                            for (k in p.indices) sum += kotlin.math.abs(p[k] - template[k])
+                            sum += (kotlin.math.abs(cx - x) + kotlin.math.abs(cy - y)).toLong() * p.size / 16
+                            if (sum < best) { best = sum; bx = cx; by = cy }
+                        }
+                    // A poor match means the subject is hidden: hold the last position.
+                    if (best / template.size < 40) {
+                        x = bx
+                        y = by
+                        val now = patch(g, x, y)
+                        template = IntArray(now.size) { (template[it] * 9 + now[it]) / 10 }
+                    }
+                }
+                progress((n + 1f) / timesMs.size)
+                PointF((x + bw / 2f) / w, (y + bh / 2f) / h)
+            }
+        } finally {
+            r.release()
+        }
+    }
+}
+
+/** Gives every clip a subject mask with a blurred background (reuses an existing mask when it covers the trim). */
+object SubjectBlur {
+    suspend fun apply(context: Context, clips: List<VideoClip>, progress: (Float, String) -> Unit): List<VideoClip> =
+        clips.mapIndexed { i, clip ->
+            val old = clip.cutout
+            // The user's own Remove BG choice wins.
+            if (old.removeBg && old.bgFillColor != "blur") return@mapIndexed clip
+            val from = clip.trimStartMs
+            val to = clip.trimEndMs
+            if (AutoCutout.covers(old, from, if (clip.isImage) from else to)) {
+                return@mapIndexed clip.copy(cutout = old.copy(removeBg = true, bgFillColor = "blur"))
+            }
+            check(clip.isImage || to - from <= 60_000) { "Trim clips to 60 s or less for background blur" }
+            val dir = withContext(Dispatchers.Default) {
+                AutoCutout.process(context, Uri.parse(clip.uri), clip.isImage, from, to) { p, _ ->
+                    progress((i + p) / clips.size, "Blurring background…")
+                }
+            }
+            clip.copy(cutout = old.copy(removeBg = true, bgFillColor = "blur", dir = dir.absolutePath, startMs = from, endMs = to))
+        }
 }

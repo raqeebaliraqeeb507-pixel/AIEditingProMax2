@@ -1,5 +1,9 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
+import com.aiediting.promax2.util.SubjectBlur
+import com.aiediting.promax2.util.MotionTracker
+import android.graphics.RectF
+import android.graphics.Bitmap
 import com.aiediting.promax2.data.Cutout
 import com.aiediting.promax2.util.AutoCutout
 import android.media.MediaRecorder
@@ -1115,10 +1119,111 @@ transition = if (i == 0) target.transition else ClipTransition.NONE,
     announce("Smooth slow-mo applied")
 }
 
+/** Blurs the background around people, using the AutoCutout subject mask. */
 fun toggleBokeh() {
     if (project.videoClips.isEmpty()) return say("Add a clip first")
-    change { it.copy(bokeh = !it.bokeh) }
-    announce(if (project.bokeh) "Background blur on (rendered on export)" else "Background blur off")
+    if (cutoutJob?.isActive == true) return
+    if (project.bokeh) {
+        change { p -> p.copy(bokeh = false, videoClips = p.videoClips.map {
+            if (it.cutout.bgFillColor == "blur") it.copy(cutout = it.cutout.copy(removeBg = false, bgFillColor = "transparent")) else it
+        }) }
+        announce("Background blur off")
+        return
+    }
+    pause()
+    cutoutJob = viewModelScope.launch {
+        try {
+            val clips = SubjectBlur.apply(getApplication<Application>(), project.videoClips) { p, step ->
+                cutoutProgress = p
+                cutoutStep = step
+            }
+            // Merge by id so edits made while processing are kept.
+            val masks = clips.associate { it.id to it.cutout }
+            change { p -> p.copy(bokeh = true, videoClips = p.videoClips.map { c -> c.copy(cutout = masks[c.id] ?: c.cutout) }) }
+            announce("Background blur on")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say(e.message ?: "Couldn't blur the background")
+        } finally {
+            cutoutProgress = null
+        }
+    }
+}
+
+fun setStabilize(level: Int) {
+    val c = selectedVideoClip ?: currentVideoClip ?: return say("Add a clip first")
+    if (c.isImage) return say("Stabilize needs a video clip")
+    change { p -> p.copy(videoClips = p.videoClips.map { if (it.id == c.id) it.copy(stabilize = level) else it }) }
+    say(if (level == 0) "Stabilize off" else "Stabilize is applied on export")
+}
+
+fun setTextBackground(id: String, color: Int, opacity: Float, radius: Float) = change("bg:$id") { p ->
+    p.copy(overlays = p.overlays.map { if (it.id == id) it.copy(bgColor = color, bgOpacity = opacity, bgRadius = radius) else it })
+}
+
+/** The clip frame under the playhead, for drawing the tracking box. */
+suspend fun trackingFrame(): Bitmap? {
+    val c = selectedVideoClip ?: currentVideoClip ?: return null
+    if (c.isImage) return null
+    pause()
+    val start = videoOffsets[project.videoClips.indexOfFirst { it.id == c.id }]
+    val at = c.trimStartMs + ((playheadMs - start).coerceIn(0L, c.durationMs) * c.speed).toLong()
+    return withContext(Dispatchers.IO) {
+        runCatching { MotionTracker.frame(getApplication<Application>(), Uri.parse(c.uri), at, c.rotationDeg, c.mirrorH) }.getOrNull()
+    }
+}
+
+/** Follows [box] from the playhead to the clip's end and keyframes the layer [overlayId] along it. */
+fun startTracking(box: RectF, frameW: Int, frameH: Int, overlayId: String) {
+    val c = selectedVideoClip ?: currentVideoClip ?: return
+    val o = project.overlays.firstOrNull { it.id == overlayId } ?: return
+    if (cutoutJob?.isActive == true) return
+    val clipStart = videoOffsets[project.videoClips.indexOfFirst { it.id == c.id }]
+    val from = (playheadMs - clipStart).coerceIn(0L, c.durationMs)
+    val span = minOf(c.durationMs - from, 60_000L)
+    if (span < 200) return say("Move the playhead earlier in the clip")
+    val times = (0L..span step 100L).toList()
+    val aspect = project.aspect
+    cutoutJob = viewModelScope.launch {
+        try {
+            cutoutStep = "Tracking…"
+            val points = withContext(Dispatchers.Default) {
+                MotionTracker.track(getApplication<Application>(), Uri.parse(c.uri),
+                    times.map { c.trimStartMs + ((from + it) * c.speed).toLong() },
+                    c.rotationDeg, c.mirrorH, box) { cutoutProgress = it }
+            }
+            val fit = minOf(aspect.w.toFloat() / frameW, aspect.h.toFloat() / frameH)
+            fun onCanvas(i: Int): Pair<Float, Float> {
+                val pose = c.poseAt(from + times[i])
+                val x = (points[i].x - 0.5f) * frameW * fit * pose.scale
+                val y = (points[i].y - 0.5f) * frameH * fit * pose.scale
+                val rad = Math.toRadians(pose.rotationDeg.toDouble())
+                val cos = kotlin.math.cos(rad).toFloat()
+                val sin = kotlin.math.sin(rad).toFloat()
+                return (pose.posX + (x * cos - y * sin) / aspect.w) to (pose.posY + (x * sin + y * cos) / aspect.h)
+            }
+            // At most about 60 keys, so the export expression stays short.
+            val every = maxOf(2, times.size / 60)
+            val start = o.poseAt((clipStart + from - o.startMs).coerceIn(0L, o.durationMs))
+            val origin = onCanvas(0)
+            val keys = times.indices.filter { it % every == 0 || it == times.lastIndex }.map {
+                val at = onCanvas(it)
+                start.copy(timeMs = times[it], posX = start.posX + at.first - origin.first, posY = start.posY + at.second - origin.second)
+            }
+            change { p -> p.copy(overlays = p.overlays.map {
+                if (it.id == o.id) it.copy(startMs = clipStart + from, durationMs = c.durationMs - from, keyframes = keys) else it
+            }) }
+            selection = Selection(Track.OVERLAY, o.id)
+            announce("Tracking added")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say("Couldn't track this area")
+        } finally {
+            cutoutProgress = null
+        }
+    }
 }
 
 fun toggleTransitions() {

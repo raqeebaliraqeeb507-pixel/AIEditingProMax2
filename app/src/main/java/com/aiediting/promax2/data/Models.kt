@@ -127,7 +127,9 @@ data class VideoClip(
     val angleDeg: Float = 0f,
     val opacity: Float = 1f,
     /** Times are relative to the clip's start on the timeline. */
-    val keyframes: List<OverlayKeyframe> = emptyList()
+    val keyframes: List<OverlayKeyframe> = emptyList(),
+    /** 0 off, 1 recommended, 2 most stable. */
+    val stabilize: Int = 0
 ) {
     val basePose: OverlayKeyframe get() = OverlayKeyframe(0L, posX, posY, scale, angleDeg, opacity)
     fun poseAt(localMs: Long): OverlayKeyframe = keyframes.sample(localMs, basePose)
@@ -195,7 +197,11 @@ data class OverlayClip(
     val rotationDeg: Float = 0f,
     val opacity: Float = 1f,
     val keyframes: List<OverlayKeyframe> = emptyList(),
-    val cutout: Cutout = Cutout()
+    val cutout: Cutout = Cutout(),
+    /** Text background box. Opacity 0 means none; radius 0..1 is a fraction of half a line. */
+    val bgColor: Int = 0xFF000000.toInt(),
+    val bgOpacity: Float = 0f,
+    val bgRadius: Float = 0.3f
     ) {
     val endMs: Long get() = startMs + durationMs
 
