@@ -193,7 +193,8 @@ resolution = com.aiediting.promax2.data.ExportResolution.K4
 },
 onVoice = { pickFor(null, "VOICE") }
 )
-TAB_TEMPLATES -> TemplatesScreen(onOpen = { pickForTemplate(it) })
+TAB_TEMPLATES -> TemplatesScreen(
+            onAutoEdit = {},onOpen = { pickForTemplate(it) })
 TAB_AI_LAB -> AILabScreen(
 initialTool = LabTool.values()[labTool],
 onEditVideo = { uri: Uri ->
