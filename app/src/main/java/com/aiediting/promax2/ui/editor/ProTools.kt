@@ -1,5 +1,8 @@
 package com.aiediting.promax2.ui.editor
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
@@ -175,7 +178,9 @@ fun BoxScope.VoiceFab(vm: EditorViewModel) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Color(0xE6101010), RoundedCornerShape(14.dp))
-                .padding(8.dp)
+                // Scrolls inside the preview instead of spilling over the timeline.
+                .verticalScroll(rememberScrollState())
+                .padding(4.dp)
         ) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(QUICK_COMMANDS) { c ->
@@ -200,22 +205,19 @@ fun BoxScope.VoiceFab(vm: EditorViewModel) {
             }
         }
     } else {
-        Column(
-            Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 6.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SmallFloatingActionButton(
-                onClick = { barOpen = true },
+                onClick = { barOpen = true }, modifier = Modifier.size(32.dp), shape = CircleShape,
                 containerColor = EditorColors.SurfaceHigh, contentColor = Color.White
-            ) { Icon(Icons.Filled.Keyboard, "Type a command") }
-            FloatingActionButton(
-                onClick = { onMic() },
-                shape = CircleShape,
+            ) { Icon(Icons.Filled.Keyboard, "Type a command", Modifier.size(18.dp)) }
+            SmallFloatingActionButton(
+                onClick = { onMic() }, modifier = Modifier.size(32.dp), shape = CircleShape,
                 containerColor = if (listening) Color(0xFFEF5350) else EditorColors.Cyan,
-                contentColor = Color.Black,
-                elevation = FloatingActionButtonDefaults.elevation()
-            ) { Icon(Icons.Filled.Mic, if (listening) "Listening, tap to stop" else "Voice command") }
+                contentColor = Color.Black
+            ) { Icon(Icons.Filled.Mic, if (listening) "Listening, tap to stop" else "Voice command", Modifier.size(18.dp)) }
         }
     }
 }

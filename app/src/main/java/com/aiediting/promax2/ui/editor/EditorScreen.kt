@@ -1,4 +1,5 @@
 package com.aiediting.promax2.ui.editor
+import androidx.compose.material.icons.filled.ArrowBack
 import com.aiediting.promax2.data.OverlayClip
 import com.aiediting.promax2.util.OverlayRenderer
 import java.io.File
@@ -428,19 +429,20 @@ IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Dismiss", tint = Edi
 private fun TopBar(vm: EditorViewModel, onClose: () -> Unit, onMagic: () -> Unit, onPost: () -> Unit) {
 var menu by remember { mutableStateOf(false) }
 Row(
-Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
 Button(
     onClick = onMagic,
+    modifier = Modifier.height(32.dp),
     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF), contentColor = Color.White),
     shape = RoundedCornerShape(8.dp)
 ) {
     Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(16.dp))
     Spacer(Modifier.width(4.dp))
-    Text("Magic", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("Magic", maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 }
 Spacer(Modifier.weight(1f))
 Box {
@@ -467,24 +469,20 @@ color = if (r == vm.project.resolution) EditorColors.Cyan else Color.White
 onClick = { vm.setResolution(r); menu = false }
 )
 }
+DropdownMenuItem(
+text = { Text("Post as template", color = Color.White) },
+onClick = { menu = false; onPost() }
+)
 }
-}
-Spacer(Modifier.width(8.dp))
-androidx.compose.material3.OutlinedButton(
-onClick = onPost,
-contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
-shape = RoundedCornerShape(8.dp)
-) {
-Icon(Icons.Filled.Publish, "Post as template", tint = EditorColors.Cyan, modifier = Modifier.size(18.dp))
-Spacer(Modifier.width(4.dp))
-Text("Post", color = EditorColors.Cyan, fontSize = 13.sp)
 }
 Spacer(Modifier.width(8.dp))
 Button(
 onClick = { vm.startExport() },
+modifier = Modifier.height(32.dp),
+contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
 colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black),
-shape = RoundedCornerShape(8.dp)
-) { Text("Export", fontWeight = FontWeight.Bold) }
+shape = CircleShape
+) { Text("Export", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
 }
 }
 @Composable
@@ -593,79 +591,50 @@ Modifier.fillMaxWidth().background(EditorColors.Surface).padding(top = 2.dp)
 if (toolIndex >= 0) {
 val tool = Tool.values()[toolIndex]
 Row(verticalAlignment = Alignment.CenterVertically) {
-IconButton(onClick = { if (speedOpen) onSpeedOpen(false) else onToolIndex(-1) }) {
-Icon(Icons.Filled.KeyboardArrowDown, "Back", tint = Color.White)
+IconButton(onClick = {
+when {
+speedOpen -> onSpeedOpen(false)
+tool == Tool.PRO_FX -> onToolIndex(Tool.EFFECTS.ordinal)
+else -> onToolIndex(-1)
 }
-Text(if (speedOpen) "Speed" else tool.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-}
+}) { Icon(Icons.Filled.ArrowBack, "Back", tint = Color.White) }
+Box(Modifier.weight(1f)) {
 when (tool) {
 Tool.EDIT -> if (speedOpen) SpeedPanel(vm) else EditPanel(vm, onAddMedia) { onSpeedOpen(true) }
 Tool.AUDIO -> AudioPanel(vm, onAddAudio)
 Tool.TEXT -> TextPanel(vm, onAddText, onEditText)
 Tool.STICKERS -> StickerPanel(vm)
 Tool.OVERLAY -> OverlayPanel(vm, onAddOverlay)
-Tool.EFFECTS -> EffectsPanel(vm)
+Tool.EFFECTS -> EffectsPanel(vm) { onToolIndex(Tool.PRO_FX.ordinal) }
 Tool.FILTERS -> FiltersPanel(vm)
 Tool.AI -> AiPanel(vm, onVoice, onOpenAiLab)
 Tool.PRO_FX -> ProFxPanel(vm)
 Tool.ADJUST -> AdjustPanel(vm)
 }
 }
-QuickBar(vm, onAddMedia, { onToolIndex(it.ordinal) }, { onToolIndex(Tool.EDIT.ordinal); onSpeedOpen(true) })
+}
+} else {
+QuickBar(vm) { onToolIndex(it.ordinal) }
+}
 Spacer(Modifier.height(6.dp))
 }
 }
-/** Every main action in one always-visible row. */
+/** Main bar. Everything else lives in a sub-bar. */
 @Composable
-private fun QuickBar(vm: EditorViewModel, onAddMedia: () -> Unit, open: (Tool) -> Unit, onSpeed: () -> Unit) {
-    var transitions by remember { mutableStateOf(false) }
-    var sound by remember { mutableStateOf(false) }
-    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.startVoiceover() }
-    if (sound) SoundDialog(vm) { sound = false }
-    if (transitions) ToolRow {
-        items(ClipTransition.values().toList()) { t ->
-            FilterChip(selected = (vm.selectedVideoClip ?: vm.currentVideoClip)?.transition == t,
-                onClick = { vm.setTransition(t) }, label = { Text(t.label) },
-                modifier = Modifier.padding(horizontal = 4.dp), colors = chipColors())
-        }
-    }
+private fun QuickBar(vm: EditorViewModel, open: (Tool) -> Unit) {
     ToolRow {
         fun tool(icon: ImageVector, label: String, run: () -> Unit) = item { ToolButton(icon, label) { run() } }
-        tool(Icons.Filled.Add, "Add clip", onAddMedia)
-        tool(Icons.Filled.ContentCut, "Split") { vm.split() }
-        tool(Icons.Filled.Speed, "Speed", onSpeed)
-        item { StabilizeButton(vm) }
-        item { TrackingButton(vm) }
-        tool(Icons.Filled.Animation, "Transition") { transitions = !transitions }
-        tool(Icons.Filled.Person, "Remove BG") { vm.removeBackground() }
-        tool(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() }
-        tool(Icons.Filled.Flip, "Mirror") { vm.mirrorClip() }
-        tool(Icons.Filled.FastRewind, "Reverse") { vm.reverseClip() }
-        tool(Icons.Filled.AcUnit, "Freeze") { vm.freezeFrame() }
-        tool(Icons.Filled.Diamond, "Keyframe") { vm.toggleKeyframe() }
+        tool(Icons.Filled.ContentCut, "Edit") { open(Tool.EDIT) }
         tool(Icons.Filled.MusicNote, "Audio") { open(Tool.AUDIO) }
-        tool(Icons.Filled.Tune, "Volume/Fade") { sound = true }
-        item {
-            ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Voiceover") {
-                if (vm.recording) vm.stopVoiceover() else mic.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        }
-        tool(Icons.Filled.GraphicEq, "Voice FX") { sound = true }
         tool(Icons.Filled.TextFields, "Text") { open(Tool.TEXT) }
-        tool(Icons.Filled.ClosedCaption, "Auto Captions") { vm.openCaptionDialog() }
-        tool(Icons.Filled.RecordVoiceOver, "TTS") { vm.textToSpeech() }
-        tool(Icons.Filled.Layers, "Overlay") { open(Tool.OVERLAY) }
         tool(Icons.Filled.AutoAwesome, "Effects") { open(Tool.EFFECTS) }
+        tool(Icons.Filled.Layers, "Overlay") { open(Tool.OVERLAY) }
+        tool(Icons.Filled.ClosedCaption, "Captions") { vm.openCaptionDialog() }
         tool(Icons.Filled.Palette, "Filters") { open(Tool.FILTERS) }
         tool(Icons.Filled.Contrast, "Adjust") { open(Tool.ADJUST) }
-        tool(Icons.Filled.SmartToy, "AI Tools") { open(Tool.AI) }
         tool(Icons.Filled.EmojiEmotions, "Stickers") { open(Tool.STICKERS) }
-        tool(Icons.Filled.Bolt, "Pro FX") { open(Tool.PRO_FX) }
-        tool(Icons.Filled.SkipPrevious, "Trim left") { vm.trimAtPlayhead(left = true) }
-        tool(Icons.Filled.SkipNext, "Trim right") { vm.trimAtPlayhead(left = false) }
-        tool(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() }
+        tool(Icons.Filled.SmartToy, "AI Tools") { open(Tool.AI) }
         tool(Icons.Filled.AspectRatio, "Ratio") { vm.toggleAspect() }
-        tool(Icons.Filled.Delete, "Delete") { vm.delete() }
     }
 }
 
@@ -679,24 +648,8 @@ content = content
 @Composable
 private fun EditPanel(vm: EditorViewModel, onAddMedia: () -> Unit, onSpeed: () -> Unit) {
 ToolRow {
-item { ToolButton(Icons.Filled.Add, "Add clip") { onAddMedia() } }
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
-item { ToolButton(Icons.Filled.SkipPrevious, "Trim left") { vm.trimAtPlayhead(left = true) } }
-item { ToolButton(Icons.Filled.SkipNext, "Trim right") { vm.trimAtPlayhead(left = false) } }
 item { ToolButton(Icons.Filled.Speed, "Speed") { onSpeed() } }
-item { StabilizeButton(vm) }
-item { TrackingButton(vm) }
-item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
-item {
-ToolButton(
-Icons.Filled.AspectRatio,
-"Ratio ${vm.project.aspect.label}"
-) { vm.toggleAspect() }
-}
-item { ToolButton(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() } }
-item { ToolButton(Icons.Filled.Flip, "Mirror") { vm.mirrorClip() } }
-item { ToolButton(Icons.Filled.FastRewind, "Reverse") { vm.reverseClip() } }
-item { ToolButton(Icons.Filled.AcUnit, "Freeze") { vm.freezeFrame() } }
 item {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -708,7 +661,19 @@ item {
         }
     }
 }
+item { ToolButton(Icons.Filled.Person, "Remove BG") { vm.removeBackground() } }
+item { ToolButton(Icons.Filled.RotateRight, "Rotate") { vm.rotateClip() } }
+item { ToolButton(Icons.Filled.Flip, "Mirror") { vm.mirrorClip() } }
+item { ToolButton(Icons.Filled.FastRewind, "Reverse") { vm.reverseClip() } }
+item { ToolButton(Icons.Filled.AcUnit, "Freeze") { vm.freezeFrame() } }
+item { ToolButton(Icons.Filled.Diamond, "Keyframe") { vm.toggleKeyframe() } }
+item { ToolButton(Icons.Filled.SkipPrevious, "Trim left") { vm.trimAtPlayhead(left = true) } }
+item { ToolButton(Icons.Filled.SkipNext, "Trim right") { vm.trimAtPlayhead(left = false) } }
+item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
+item { ToolButton(Icons.Filled.Add, "Add clip") { onAddMedia() } }
 item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }
+item { StabilizeButton(vm) }
+item { TrackingButton(vm) }
 }
 }
 @Composable
@@ -735,11 +700,12 @@ val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermi
 if (settings) SoundDialog(vm) { settings = false }
 ToolRow {
 item {
-    ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Record voiceover") {
+    ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Voiceover") {
         if (vm.recording) vm.stopVoiceover() else mic.launch(Manifest.permission.RECORD_AUDIO)
     }
 }
-item { ToolButton(Icons.Filled.Tune, "Volume & FX") { settings = true } }
+item { ToolButton(Icons.Filled.Tune, "Volume/Fade") { settings = true } }
+item { ToolButton(Icons.Filled.GraphicEq, "Voice FX") { settings = true } }
 item { ToolButton(Icons.Filled.MusicNote, "Add sound") { onAddAudio() } }
 item { ToolButton(Icons.Filled.ContentCut, "Split") { vm.split() } }
 item { ToolButton(Icons.Filled.ContentCopy, "Duplicate") { vm.duplicate() } }
@@ -808,9 +774,10 @@ selectedContainerColor = EditorColors.Cyan,
 selectedLabelColor = Color.Black
 )
 @Composable
-private fun EffectsPanel(vm: EditorViewModel) {
+private fun EffectsPanel(vm: EditorViewModel, onProFx: () -> Unit) {
 Column {
 ToolRow {
+item { ToolButton(Icons.Filled.Bolt, "Pro FX") { onProFx() } }
 item {
 FilterChip(selected = vm.project.bokeh, onClick = { vm.toggleBokeh() }, label = { Text("Lens · BG blur") },
 modifier = Modifier.padding(horizontal = 4.dp), colors = chipColors())
