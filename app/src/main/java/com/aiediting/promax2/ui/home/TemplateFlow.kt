@@ -77,6 +77,48 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+private val downloadLock = Mutex()
+
+/** Downloads an https template clip into cacheDir once and returns its file:// uri. */
+private suspend fun cachedClip(cacheDir: File, url: String): String = downloadLock.withLock {
+    withContext(Dispatchers.IO) {
+        val ext = Uri.parse(url).lastPathSegment.orEmpty().substringAfterLast('.', "").ifEmpty { "mp4" }
+        val file = File(cacheDir, "template_clips/${UUID.nameUUIDFromBytes(url.toByteArray())}.$ext")
+        if (!file.exists()) {
+            file.parentFile?.mkdirs()
+            val part = File(file.path + ".part")
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            try {
+                check(conn.responseCode in 200..299) { "Download failed (${conn.responseCode})" }
+                conn.inputStream.use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                }
+                check(part.renameTo(file)) { "Couldn't save template clip" }
+            } finally {
+                conn.disconnect()
+                part.delete()
+            }
+        }
+        Uri.fromFile(file).toString()
+    }
+}
 
 private enum class Stage { SELECTED, RENDERING, PREVIEW, EXPORTING, SAVED, FAILED }
 
@@ -133,6 +175,20 @@ fun TemplateFlowDialog(
         }
     }
 
+    // Prefetch while the user is still on the first screen; startRender() reuses the cache.
+    LaunchedEffect(template.id) {
+        try {
+            val dummy = PickedMedia(uris.first().toString(), "", false, 10_000L)
+            template.instantiate(List(template.replaceableCount) { dummy }).videoClips
+                .filter { it.uri.startsWith("https://") }
+                .forEach { cachedClip(context.cacheDir, it.uri) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // startRender() retries and reports the error.
+        }
+    }
+
     fun fail(e: Throwable) {
         errorMsg = e.message ?: "Something went wrong"
         stage = Stage.FAILED
@@ -159,7 +215,9 @@ fun TemplateFlowDialog(
 
                 val withMusic = TemplateAssets.addMusic(context, template, base) { status = it }
                 note = withMusic.note
-                val built = withMusic.project
+                val built = withMusic.project.copy(videoClips = withMusic.project.videoClips.map {
+                    if (it.uri.startsWith("https://")) it.copy(uri = cachedClip(context.cacheDir, it.uri)) else it
+                })
                 withContext(Dispatchers.IO) { repo.upsert(built) }
                 project = built
 

@@ -1,6 +1,10 @@
 package com.aiediting.promax2.ui.me
 
 import android.app.Application
+import android.content.Context
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.aiediting.promax2.data.creator.LocalAccountRepository
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -47,6 +51,21 @@ class MeViewModel(app: Application) : AndroidViewModel(app) {
                     name = name.trim(), username = clean, bio = bio.trim(), avatarUri = avatarUri
                 )
             )
+        }
+    }
+
+    fun signInWithGoogle(activity: Context, onMessage: (String) -> Unit) {
+        val accounts = ServiceLocator.accounts as? LocalAccountRepository ?: return
+        viewModelScope.launch {
+            try {
+                if (!accounts.signInWithGoogle(activity)) onMessage("Google isn't set up; using a local profile")
+            } catch (e: GetCredentialCancellationException) {
+                // User closed the sheet.
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onMessage(e.message ?: "Google sign-in failed")
+            }
         }
     }
 

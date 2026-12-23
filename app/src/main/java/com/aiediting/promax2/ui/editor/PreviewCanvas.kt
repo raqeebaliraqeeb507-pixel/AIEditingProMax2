@@ -1,6 +1,11 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.aiediting.promax2.ui.editor
 import androidx.compose.material3.Button
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.atan2
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.draw.drawWithContent
@@ -347,8 +352,10 @@ val dragModifier = Modifier.pointerInput(o.id) {
 }
 val pose by remember(o) { derivedStateOf { o.poseAt((vm.playheadMs - o.startMs).coerceIn(0L, o.durationMs)) } }
 val frame = if (selected) Modifier.border(1.5.dp, EditorColors.Cyan, RoundedCornerShape(4.dp)) else Modifier
+val box = remember { arrayOfNulls<LayoutCoordinates>(2) } // 0 = sticker, 1 = handle
 CenteredAt(pose.posX, pose.posY) {
-Box(Modifier.graphicsLayer { scaleX = pose.scale; scaleY = pose.scale; rotationZ = pose.rotationDeg; alpha = pose.opacity }) {
+Box(Modifier.graphicsLayer { scaleX = pose.scale; scaleY = pose.scale; rotationZ = pose.rotationDeg; alpha = pose.opacity }.onGloballyPositioned { box[0] = it }) {
+Box(if (selected) Modifier.padding(14.dp) else Modifier) {
 when (o.kind) {
 OverlayKind.TEXT -> Text(
 text = o.label,
@@ -380,6 +387,36 @@ modifier = Modifier
 .then(frame)
 .then(dragModifier)
 )
+}
+}
+if (selected) {
+// Counter-scaled so both buttons keep the same size on screen.
+val knob = Modifier.size(28.dp).graphicsLayer { scaleX = 1f / pose.scale; scaleY = 1f / pose.scale }
+.background(EditorColors.Cyan, CircleShape)
+Box(Modifier.align(Alignment.TopEnd).then(knob).clickable { vm.delete() }, contentAlignment = Alignment.Center) {
+Text("×", color = Color.Black, fontSize = 18.sp)
+}
+Box(
+Modifier.align(Alignment.BottomEnd).then(knob)
+.onGloballyPositioned { box[1] = it }
+.pointerInput(o.id) { detectTapGestures { } }
+.pointerInput(o.id) {
+detectDragGestures { change, _ ->
+change.consume()
+val sticker = box[0] ?: return@detectDragGestures
+val handle = box[1] ?: return@detectDragGestures
+val center = sticker.localToRoot(Offset(sticker.size.width / 2f, sticker.size.height / 2f))
+val now = handle.localToRoot(change.position) - center
+val before = handle.localToRoot(change.previousPosition) - center
+if (before.getDistance() < 1f) return@detectDragGestures
+var turn = Math.toDegrees((atan2(now.y, now.x) - atan2(before.y, before.x)).toDouble()).toFloat()
+if (turn > 180f) turn -= 360f
+if (turn < -180f) turn += 360f
+vm.transformOverlay(o.id, 0f, 0f, now.getDistance() / before.getDistance(), turn)
+}
+},
+contentAlignment = Alignment.Center
+) { Text("⤡", color = Color.Black, fontSize = 16.sp) }
 }
 }
 }

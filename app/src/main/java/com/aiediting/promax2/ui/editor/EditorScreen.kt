@@ -19,6 +19,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import android.Manifest
+import androidx.compose.runtime.produceState
+import coil.compose.AsyncImage
+import com.aiediting.promax2.util.OnlineLibrary
+import java.io.File
+import java.net.URL
+import java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import androidx.compose.material.icons.filled.*
 import com.aiediting.promax2.data.ClipTransition
 import android.app.Activity
@@ -568,6 +578,25 @@ Spacer(Modifier.height(4.dp))
 Text(label, color = tint, fontSize = 10.sp, maxLines = 1)
 }
 }
+private val EMOJI_WORDS = listOf(
+"smile happy خوش", "laugh lol ہنسی", "love پیار", "cool", "party", "fire آگ", "heart دل", "100",
+"sparkle چمک", "celebrate جشن", "like thumbs", "clap تالی", "hooray", "boom", "star ستارہ", "rainbow",
+"music گانا", "movie فلم", "camera کیمرہ", "rocket", "flower پھول", "sun سورج", "moon چاند", "crown تاج"
+)
+private fun offlineEmojis(query: String): List<String> {
+val q = query.trim().lowercase()
+return EMOJIS.filterIndexed { i, _ -> q in EMOJI_WORDS[i] }.ifEmpty { EMOJIS }
+}
+/** Empty on no network or no match, so the panel falls back to emojis. */
+private suspend fun searchIcons(query: String): List<String> = withContext(Dispatchers.IO) {
+runCatching {
+val url = "https://api.iconify.design/search?limit=32&prefixes=noto,twemoji,fluent-emoji-flat&query=" +
+URLEncoder.encode(query, "UTF-8")
+val conn = URL(url).openConnection().apply { connectTimeout = 8000; readTimeout = 8000 }
+val icons = JSONObject(conn.getInputStream().bufferedReader().use { it.readText() }).getJSONArray("icons")
+List(icons.length()) { icons.getString(it) }
+}.getOrDefault(emptyList())
+}
 @Composable
 private fun ToolArea(
 vm: EditorViewModel,
@@ -756,8 +785,30 @@ item { ToolButton(Icons.Filled.Delete, "Delete") { vm.delete() } }
 }
 @Composable
 private fun StickerPanel(vm: EditorViewModel) {
+val app = LocalContext.current.applicationContext as Application
+var query by rememberSaveable { mutableStateOf("") }
+var icons by remember { mutableStateOf(emptyList<String>()) }
+LaunchedEffect(query) {
+icons = emptyList()
+if (query.trim().length < 2) return@LaunchedEffect
+delay(400)
+icons = searchIcons(query.trim())
+}
+Column {
+OutlinedTextField(
+value = query, onValueChange = { query = it }, singleLine = true,
+placeholder = { Text("Search stickers") },
+modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+)
 ToolRow {
-items(EMOJIS) { e ->
+items(icons, key = { it }) { id ->
+val file by produceState<File?>(null, id) { value = runCatching { OnlineLibrary.icon(app, id) }.getOrNull() }
+Box(
+Modifier.padding(horizontal = 4.dp).size(48.dp).clip(RoundedCornerShape(10.dp))
+.background(EditorColors.SurfaceHigh).clickable { vm.addIconSticker(id) }.padding(6.dp)
+) { AsyncImage(model = file, contentDescription = id) }
+}
+items(if (icons.isEmpty()) offlineEmojis(query) else emptyList()) { e ->
 Box(
 Modifier
 .padding(horizontal = 4.dp)
@@ -767,6 +818,7 @@ Modifier
 .clickable { vm.addSticker(e) },
 contentAlignment = Alignment.Center
 ) { Text(e, fontSize = 26.sp) }
+}
 }
 }
 }
