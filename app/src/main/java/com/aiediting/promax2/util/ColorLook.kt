@@ -11,6 +11,8 @@ import java.util.Locale
 * The two are close approximations of each other, not pixel-identical.
 */
 object ColorLook {
+val AUTO_FILTER = FilterPreset.WARM
+const val AUTO_CONTRAST = 1.08f
 private fun f(v: Float): String = String.format(Locale.US, "%.3f", v)
 /** Live-preview matrix. Returns null when nothing needs to be applied. */
 fun previewMatrix(
@@ -220,7 +222,7 @@ out += gradeFilters(adj, work)
 when (effect) {
 EffectPreset.NONE -> Unit
 EffectPreset.BLUR -> out += "gblur=sigma=6"
-EffectPreset.SHARPEN -> out += "unsharp=5:5:1.0:5:5:0.0"
+EffectPreset.SHARPEN -> out += "unsharp=5:5:0.6:5:5:0.0"
 EffectPreset.VIGNETTE -> out += "vignette=PI/4"
 EffectPreset.GRAIN -> out += "noise=alls=14:allf=t"
 }

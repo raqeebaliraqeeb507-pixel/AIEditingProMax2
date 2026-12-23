@@ -1,6 +1,13 @@
 package com.aiediting.promax2.ui.home
 
+import android.net.Uri
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -86,7 +93,7 @@ private fun Template.badges(): List<String> = buildList {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TemplatesScreen(onOpen: (Template) -> Unit) {
+fun TemplatesScreen(onAutoEdit: (Uri, Boolean, Boolean) -> Unit, onOpen: (Template) -> Unit) {
     val vm: TemplatesViewModel = viewModel()
     val chips = listOf<String?>(null) + TemplateTags.ALL + TemplateTags.MINE
     val list = vm.visible
@@ -105,6 +112,7 @@ fun TemplatesScreen(onOpen: (Template) -> Unit) {
             "Templates", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 20.dp, top = 12.dp)
         )
+        AutoEditButton(onAutoEdit)
         TopCreatorsBanner(vm)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -166,6 +174,42 @@ fun TemplatesScreen(onOpen: (Template) -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun AutoEditButton(onAutoEdit: (Uri, Boolean, Boolean) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var text by rememberSaveable { mutableStateOf("") }
+    var slowChip by rememberSaveable { mutableStateOf(false) }
+    var cleanChip by rememberSaveable { mutableStateOf(false) }
+    val words = text.lowercase()
+    val slow = slowChip || listOf("slow mo", "slow-mo", "slowmo", "سلو مو", "سلومو").any { it in words }
+    val clean = cleanChip || listOf("iphone", "آئی فون", "صاف کلر").any { it in words }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onAutoEdit(uri, slow, clean)
+    }
+
+    Button(onClick = { open = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Text("Auto Edit")
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("Auto Edit") },
+        text = {
+            Column {
+                OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("slow mo / صاف کلر") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = slow, onClick = { slowChip = !slowChip }, label = { Text("سلو مو") })
+                    FilterChip(selected = clean, onClick = { cleanChip = !cleanChip }, label = { Text("iPhone") })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = slow || clean, onClick = { open = false; picker.launch(arrayOf("video/*")) }) {
+                Text("ویڈیو چنیں")
+            }
+        }
+    )
 }
 
 @Composable

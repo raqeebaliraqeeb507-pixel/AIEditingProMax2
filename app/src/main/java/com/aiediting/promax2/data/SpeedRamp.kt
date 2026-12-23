@@ -20,6 +20,17 @@ transition = if (i == 0) c.transition else ClipTransition.NONE,
         }
     }
 
+    /** Slow motion on the opening (up to 2 s of source) of the first eligible video. */
+    fun slowStart(clips: List<VideoClip>): List<VideoClip> {
+        val i = clips.indexOfFirst { !it.isImage && it.speed == 1f && it.sourceSpanMs >= 1500L }
+        if (i < 0) return clips
+        val c = clips[i]
+        val cut = c.trimStartMs + minOf(2000L, c.sourceSpanMs / 2)
+        val head = c.copy(trimEndMs = cut, speed = 0.5f)
+        val tail = c.copy(id = newId(), trimStartMs = cut, transition = ClipTransition.NONE)
+        return clips.take(i) + head + tail + clips.drop(i + 1)
+    }
+
     /** Applies the ramp to the first clip that can take it. */
     fun applyToFirstVideo(clips: List<VideoClip>): List<VideoClip> {
         val i = clips.indexOfFirst { !it.isImage && it.speed == 1f && it.sourceSpanMs >= 1500L }

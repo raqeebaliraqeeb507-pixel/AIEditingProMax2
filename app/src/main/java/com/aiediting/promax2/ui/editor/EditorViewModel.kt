@@ -47,6 +47,8 @@ import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.data.ProjectRepository
 import com.aiediting.promax2.data.SettingsStore
 import com.aiediting.promax2.data.VideoClip
+import com.aiediting.promax2.data.SpeedRamp
+import com.aiediting.promax2.util.ColorLook
 import com.aiediting.promax2.data.TextAnim
 import com.aiediting.promax2.data.creator.CloudSync
 import com.aiediting.promax2.data.creator.ProjectCodec
@@ -409,7 +411,7 @@ selection = null
 // =====================================================================================
 //  Import
 // =====================================================================================
-fun addMedia(uris: List<Uri>) {
+fun addMedia(uris: List<Uri>, onAdded: () -> Unit = {}) {
 if (uris.isEmpty()) return
 viewModelScope.launch {
 busy = "Importing…"
@@ -436,6 +438,7 @@ if (clips.isEmpty()) {
 say("Couldn't read that file")
 } else {
 change { it.copy(videoClips = it.videoClips + clips) }
+onAdded()
 }
 }
 }
@@ -1321,6 +1324,20 @@ fun magicEdit(autoPlay: Boolean = true) {
             busy = null
         }
     }
+}
+
+/** Offline Auto Edit: slow-motion opening and/or a clean, warm, lightly sharpened look. */
+fun autoEdit(uri: Uri, slow: Boolean, clean: Boolean) = addMedia(listOf(uri)) {
+    change { p ->
+        val q = if (slow) p.copy(videoClips = SpeedRamp.slowStart(p.videoClips)) else p
+        if (!clean) q else q.copy(
+            filter = ColorLook.AUTO_FILTER,
+            effect = EffectPreset.SHARPEN,
+            adjustments = q.adjustments.copy(contrast = ColorLook.AUTO_CONTRAST)
+        )
+    }
+    announce("Auto Edit done")
+    playTemplatePreview()
 }
 
 /** Turns a spoken sentence into an editing action. */
