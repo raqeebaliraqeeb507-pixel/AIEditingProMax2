@@ -3,6 +3,7 @@ package com.aiediting.promax2.export
 import com.aiediting.promax2.util.SubjectBlur
 import com.aiediting.promax2.data.VideoClip
 import com.aiediting.promax2.data.sample
+import com.aiediting.promax2.data.TextAnim
 import com.aiediting.promax2.ai.Wav
 import com.aiediting.promax2.data.Cutout
 import com.aiediting.promax2.util.AutoCutout
@@ -273,7 +274,8 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             adj = project.adjustments,
             effect = project.effect,
             denoise = project.aiDenoise,
-            enhance = project.aiEnhance
+            enhance = project.aiEnhance,
+            work = work
         )
         val lookAll = look.toMutableList()
         if (project.beatFlash && project.beatMarkersMs.isNotEmpty()) {
@@ -297,7 +299,7 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             if (o.kind == OverlayKind.MEDIA) {
                 val uri = Uri.parse(o.uri ?: return@forEachIndexed)
                 val dur = sec(o.durationMs)
-                val isImage = context.contentResolver.getType(uri).orEmpty().startsWith("image/") || uri.path?.endsWith(".jpg") == true
+                val isImage = context.contentResolver.getType(uri).orEmpty().startsWith("image/") || uri.path?.endsWith(".jpg") == true || uri.path?.endsWith(".png") == true
                 if (isImage) {
                     val img = prepareImage(uri, work, "overlay_media_$n", w)
                     args += listOf("-loop", "1", "-framerate", fps.toString(), "-t", dur, "-i", img.absolutePath)
@@ -315,35 +317,55 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
                     inputIndex += used
                 }
                 graph += "${osrc}scale=$pipWidth:-2,setsar=1,setpts=PTS-STARTPTS+$s/TB,format=rgba[src$n]"
+            } else if (o.animated && listOf(o.animIn, o.animOut, o.animLoop).contains(TextAnim.TYPEWRITER)) {
+                val frames = OverlayRenderer.renderFrames(o, w, h, zoom, fps, File(work, "type_$n"))
+                args += listOf("-framerate", fps.toString(), "-i", frames.absolutePath)
+                graph += "[$idx:v]format=rgba,setpts=PTS-STARTPTS+$s/TB[src$n]"
             } else {
                 val png = OverlayRenderer.renderSprite(o, w, h, zoom, File(work, "overlay_$n.png"))
                 args += listOf("-loop", "1", "-framerate", fps.toString(), "-i", png.absolutePath)
                 graph += "[$idx:v]format=rgba[src$n]"
             }
             val k = o.keyframes
-            val alpha = alphaFx(k, o.basePose, o.startMs, o.durationMs, fps, "layer$n", work)
+            val alpha = alphaFx(k, o.basePose, o.startMs, o.durationMs, fps, "layer$n", work) { o.animAt(it).alpha }
             val size = "(${anim(k, o.startMs, o.basePose) { it.scale }})/${frac(zoom)}"
             val turns = o.rotationDeg != 0f || o.keyframes.any { it.rotationDeg != 0f }
             val rotate = if (turns) "rotate=a='(${anim(k, o.startMs, o.basePose) { it.rotationDeg }})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none," else ""
             graph += "[src$n]format=rgba,$alpha${rotate}scale=w='max(2,trunc(iw*$size/2)*2)':h='max(2,trunc(ih*$size/2)*2)':eval=frame[sp$n]"
-            graph += "[$vLabel][sp$n]overlay=x='W*(${anim(k, o.startMs, o.basePose) { it.posX }})-w/2':y='H*(${anim(k, o.startMs, o.basePose) { it.posY }})-h/2':" +
+            graph += "[$vLabel][sp$n]overlay=x='W*(${anim(k, o.startMs, o.basePose) { it.posX }})-w/2':y='H*(${anim(k, o.startMs, o.basePose) { it.posY }}${bounceExpr(o)})-h/2':" +
                 "eval=frame:eof_action=pass:format=auto:enable='between(t,$s,$e)'[ov$n]"
             vLabel = "ov$n"
         }
 
         // 4) Background audio clips mixed over the main track audio.
         var aLabel = "acat"
-        val bgLabels = mutableListOf<String>()
+        val musicLabels = mutableListOf<String>()
+        val voiceLabels = mutableListOf<String>()
+        val duck = duckExpr(project)
         project.audioClips.forEachIndexed { j, a ->
             if (a.startMs >= videoDurationMs) return@forEachIndexed
             val idx = inputIndex++
             args += listOf("-ss", sec(a.trimStartMs), "-t", sec(a.durationMs), "-i", saf(Uri.parse(a.uri)))
+            val ducked = if (duck != null && !a.isVoice) ",volume='$duck':eval=frame" else ""
             graph += "[$idx:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo," +
-                "asetpts=PTS-STARTPTS," + audioFx(a) + "adelay=${a.startMs}|${a.startMs}[bg$j]"
-            bgLabels += "[bg$j]"
+                "asetpts=PTS-STARTPTS," + audioFx(a) + "adelay=${a.startMs}|${a.startMs}$ducked[bg$j]"
+            (if (a.isVoice) voiceLabels else musicLabels) += "[bg$j]"
         }
+        var main = "[acat]"
+        var music: List<String> = musicLabels
+        if (project.autoDuck && musicLabels.isNotEmpty()) {
+            // Also duck under sound from the video itself (speech in the clips).
+            graph += "[acat]asplit[amain][akey]"
+            main = "[amain]"
+            val one = if (musicLabels.size == 1) "anull" else "amix=inputs=${musicLabels.size}:dropout_transition=0:normalize=0"
+            graph += "${musicLabels.joinToString("")}$one[music]"
+            graph += "[music][akey]sidechaincompress=threshold=0.03:ratio=20:attack=20:release=300:" +
+                "mix=${frac((1f - project.duckLevel).coerceIn(0f, 1f))}[ducked]"
+            music = listOf("[ducked]")
+        }
+        val bgLabels = music + voiceLabels
         if (bgLabels.isNotEmpty()) {
-            graph += "[acat]${bgLabels.joinToString("")}amix=inputs=${bgLabels.size + 1}:" +
+            graph += "$main${bgLabels.joinToString("")}amix=inputs=${bgLabels.size + 1}:" +
                 "duration=first:dropout_transition=0:normalize=0[aout]"
             aLabel = "aout"
         }
@@ -356,6 +378,28 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
             totalMs = videoDurationMs,
             fps = fps
         )
+    }
+
+    /** Volume envelope under voiceover, mirroring [Project.duckGain]; null when nothing to duck. */
+    private fun duckExpr(p: Project): String? {
+        val voices = p.audioClips.filter { it.isVoice && !it.muted }
+        if (!p.autoDuck || voices.isEmpty()) return null
+        val sum = voices.joinToString("+") {
+            "clip(min(t-(${sec(it.startMs - 250)}),${sec(it.endMs + 250)}-t)/0.25,0,1)"
+        }
+        return "1-${frac(1f - p.duckLevel)}*min($sum,1)"
+    }
+
+    /** Vertical offset in `t`, mirroring [OverlayClip.animAt]. */
+    private fun bounceExpr(o: OverlayClip): String {
+        if (!o.animated) return ""
+        val t = "(t-${sec(o.startMs)})"
+        fun fall(p: String) = "(-0.15*(1-$p)*abs(cos($p*PI*2.5)))"
+        val out = StringBuilder()
+        if (o.animIn == TextAnim.BOUNCE) out.append("+${fall("clip($t/${sec(o.inMs)},0,1)")}")
+        if (o.animOut == TextAnim.BOUNCE) out.append("+${fall("clip((${sec(o.durationMs)}-$t)/${sec(o.outMs)},0,1)")}")
+        if (o.animLoop == TextAnim.BOUNCE) out.append("-0.02*abs(sin(PI*$t/0.5))")
+        return out.toString()
     }
 
     /** alphamerge the person matte onto [src], then lay it over the chosen fill and glow. */
@@ -426,10 +470,10 @@ if (feedsNext) graph += "[o$i]split[v$i][t$i]"
      */
     private fun alphaFx(
         k: List<OverlayKeyframe>, base: OverlayKeyframe, offsetMs: Long, durationMs: Long,
-        fps: Int, tag: String, work: File
+        fps: Int, tag: String, work: File, mul: (Long) -> Float = { 1f }
     ): String {
         val frames = (durationMs * fps / 1000).toInt()
-        val values = (0..frames).map { frac(k.sample(it * 1000L / fps, base).opacity) }
+        val values = (0..frames).map { frac(k.sample(it * 1000L / fps, base).opacity * mul(it * 1000L / fps)) }
         val first = values.first()
         if (values.all { it == first }) return if (first == frac(1f)) "" else "colorchannelmixer=aa=$first,"
         val commands = File(work, "alpha_$tag.cmd")

@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -59,11 +61,20 @@ class LocalAccountRepository(context: Context) : AccountRepository {
     }
 }
 
+private val CLOUD_KEY = stringPreferencesKey("cloud_templates")
+
 class LocalTemplateRepository(context: Context) : TemplateRepository {
     private val store = context.applicationContext.creatorStore
+    private val cloud = CloudSync.get(context)
 
-    override fun feed(): Flow<List<Template>> = store.data.map { p ->
-        val mine = parseTemplates(p[MINE_KEY])
+    override fun feed(): Flow<List<Template>> = store.data.onStart {
+        cloud.scope.launch {
+            val remote = cloud.pullTemplates() ?: return@launch
+            store.edit { it[CLOUD_KEY] = serializeTemplates(remote) }
+        }
+    }.map { p ->
+        val own = parseTemplates(p[MINE_KEY])
+        val mine = own + parseTemplates(p[CLOUD_KEY]).filter { r -> own.none { it.id == r.id } }
         val extraUses = parseUses(p[USES_KEY])
         (SampleTemplates.all + mine)
             .map { it.copy(uses = it.uses + (extraUses[it.id] ?: 0)) }
@@ -79,6 +90,7 @@ class LocalTemplateRepository(context: Context) : TemplateRepository {
             val mine = parseTemplates(p[MINE_KEY]).filter { it.id != template.id }
             p[MINE_KEY] = serializeTemplates(mine + template)
         }
+        cloud.scope.launch { cloud.pushTemplate(template) }
     }
 
     override suspend fun delete(templateId: String) {
@@ -86,7 +98,9 @@ class LocalTemplateRepository(context: Context) : TemplateRepository {
             p[MINE_KEY] = serializeTemplates(parseTemplates(p[MINE_KEY]).filter { it.id != templateId })
             val uses = parseUses(p[USES_KEY]) - templateId
             p[USES_KEY] = JSONObject(uses).toString()
+            p[CLOUD_KEY] = serializeTemplates(parseTemplates(p[CLOUD_KEY]).filter { it.id != templateId })
         }
+        cloud.scope.launch { cloud.deleteTemplate(templateId) }
     }
 
     override suspend fun recordUse(templateId: String) {

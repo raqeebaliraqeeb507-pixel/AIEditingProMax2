@@ -47,6 +47,10 @@ import com.aiediting.promax2.data.Project
 import com.aiediting.promax2.data.ProjectRepository
 import com.aiediting.promax2.data.SettingsStore
 import com.aiediting.promax2.data.VideoClip
+import com.aiediting.promax2.data.TextAnim
+import com.aiediting.promax2.data.creator.CloudSync
+import com.aiediting.promax2.data.creator.ProjectCodec
+import com.aiediting.promax2.util.OnlineLibrary
 import com.aiediting.promax2.data.creator.CreatorProfile
 import com.aiediting.promax2.data.creator.ServiceLocator
 import com.aiediting.promax2.data.creator.buildTemplate
@@ -84,8 +88,9 @@ private val exporter = ExportEngine(app)
 private val captions = CaptionService(app, settings)
 private val audio = AudioPreview(app)
 // ---- Observable state ----------------------------------------------------------------
-var project by mutableStateOf(repo.get(projectId) ?: Project(id = projectId, name = "Untitled"))
+var project by mutableStateOf(ProjectCodec.loadExtras(app, repo.get(projectId) ?: Project(id = projectId, name = "Untitled")))
 private set
+private val cloud = CloudSync.get(app)
 var playheadMs by mutableLongStateOf(0L)
 private set
 var isPlaying by mutableStateOf(false)
@@ -163,6 +168,12 @@ private var accKey = ""
 private var acc = 0f
 init {
 viewModelScope.launch { ServiceLocator.accounts.profile.collect { creator = it } }
+viewModelScope.launch {
+    val opened = project
+    val newer = cloud.pullDraft(opened) ?: return@launch
+    // Never overwrite edits made while the download was running.
+    if (project === opened) { change { newer }; say("Cloud draft restored (Undo to revert)") }
+}
 refreshWaveforms()
 syncPlaylist()
 viewModelScope.launch {
@@ -176,7 +187,9 @@ if (t != playheadMs) playheadMs = t
 val rec = recording
 val vc = currentVideoClip
 player.volume = if (rec || vc?.muted == true) 0f else (vc?.volume ?: 1f).coerceIn(0f, 1f)
-audio.sync(project.audioClips, playheadMs, isPlaying && !rec)
+val duck = project.duckGain(playheadMs)
+val tracks = if (duck >= 1f) project.audioClips else project.audioClips.map { if (it.isVoice) it else it.copy(volume = it.volume * duck) }
+audio.sync(tracks, playheadMs, isPlaying && !rec)
 } catch (e: CancellationException) {
 throw e
 } catch (e: Exception) {
@@ -274,13 +287,16 @@ saveJob?.cancel()
 saveJob = viewModelScope.launch {
 delay(400)
 val snapshot = project
-runCatching { withContext(Dispatchers.IO) { repo.upsert(snapshot) } }
+runCatching { withContext(Dispatchers.IO) { repo.upsert(snapshot); ProjectCodec.saveExtras(getApplication(), snapshot) } }
+cloud.pushDraft(snapshot)
 }
 }
 /** Persist immediately (called when leaving the editor). */
 fun saveNow() {
 saveJob?.cancel()
 repo.upsert(project)
+ProjectCodec.saveExtras(getApplication(), project)
+cloud.pushDraft(project)
 }
 private fun say(text: String) {
 messages.tryEmit(text)
@@ -1044,6 +1060,35 @@ showBefore = false
 enhanceStage = EnhanceStage.Idle
 }
 fun setAdjustments(a: Adjustments) = change("adjust") { it.copy(adjustments = a) }
+fun setDucking(on: Boolean, level: Float) = change("duck") { it.copy(autoDuck = on, duckLevel = level) }
+fun setTextAnim(id: String, slot: Int, a: TextAnim) = change { p ->
+    p.copy(overlays = p.overlays.map {
+        if (it.id != id) it else when (slot) { 0 -> it.copy(animIn = a); 1 -> it.copy(animOut = a); else -> it.copy(animLoop = a) }
+    })
+}
+private fun <T : Any> fetch(label: String, load: suspend () -> T?, apply: (T) -> Unit) {
+    viewModelScope.launch {
+        busy = label
+        val result = runCatching { withContext(Dispatchers.IO) { load() } }.getOrNull()
+        busy = null
+        if (result == null) say("Couldn't load it. Check your connection or file.") else apply(result)
+    }
+}
+fun setFont(id: String, family: String) = fetch("Loading font…", { OnlineLibrary.font(getApplication(), family) }) { path ->
+    change { p -> p.copy(overlays = p.overlays.map { if (it.id == id) it.copy(fontName = path) else it }) }
+}
+fun addIconSticker(icon: String) = fetch("Loading sticker…", { OnlineLibrary.icon(getApplication(), icon) }) { file ->
+    if (project.videoClips.isEmpty()) return@fetch say("Add a video or photo first")
+    val o = newOverlay(OverlayKind.MEDIA, icon.substringAfter(':'), 3000L, Uri.fromFile(file).toString(), 0.5f, 0.5f).copy(scale = 0.6f)
+    change { it.copy(overlays = it.overlays + o) }
+    selection = Selection(Track.OVERLAY, o.id)
+}
+fun addLibraryMusic(track: OnlineLibrary.Track) = fetch("Loading music…", { OnlineLibrary.music(getApplication(), track) }) { file ->
+    addSound(file, track.title, playheadMs)
+}
+fun importLut(uri: Uri) = fetch("Importing LUT…", { OnlineLibrary.lut(getApplication(), uri) }) { path ->
+    setAdjustments(project.adjustments.copy(lutPath = path))
+}
 fun setAiEnhance(on: Boolean) = if (on) runAiEnhance() else disableEnhance()
 fun setAiDenoise(on: Boolean) {
 change { it.copy(aiDenoise = on) }

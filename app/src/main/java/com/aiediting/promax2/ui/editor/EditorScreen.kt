@@ -2,8 +2,6 @@ package com.aiediting.promax2.ui.editor
 import androidx.compose.material.icons.filled.ArrowBack
 import com.aiediting.promax2.data.OverlayClip
 import com.aiediting.promax2.util.OverlayRenderer
-import java.io.File
-import android.graphics.BitmapFactory
 import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -603,13 +601,13 @@ when (tool) {
 Tool.EDIT -> if (speedOpen) SpeedPanel(vm) else EditPanel(vm, onAddMedia) { onSpeedOpen(true) }
 Tool.AUDIO -> AudioPanel(vm, onAddAudio)
 Tool.TEXT -> TextPanel(vm, onAddText, onEditText)
-Tool.STICKERS -> StickerPanel(vm)
+Tool.STICKERS -> StickerLibrary(vm) { StickerPanel(vm) }
 Tool.OVERLAY -> OverlayPanel(vm, onAddOverlay)
 Tool.EFFECTS -> EffectsPanel(vm) { onToolIndex(Tool.PRO_FX.ordinal) }
 Tool.FILTERS -> FiltersPanel(vm)
 Tool.AI -> AiPanel(vm, onVoice, onOpenAiLab)
 Tool.PRO_FX -> ProFxPanel(vm)
-Tool.ADJUST -> AdjustPanel(vm)
+Tool.ADJUST -> AdjustTabs(vm) { AdjustPanel(vm) }
 }
 }
 }
@@ -694,11 +692,17 @@ colors = chipColors()
 @Composable
 private fun AudioPanel(vm: EditorViewModel, onAddAudio: () -> Unit) {
 var settings by remember { mutableStateOf(false) }
+var extra by remember { mutableStateOf("") }
 val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) vm.startVoiceover()
 }
 if (settings) SoundDialog(vm) { settings = false }
+Column {
+if (extra == "duck") DuckingPanel(vm)
+if (extra == "music") MusicLibrary(vm)
 ToolRow {
+item { ToolButton(Icons.Filled.VolumeDown, "Ducking", active = vm.project.autoDuck) { extra = if (extra == "duck") "" else "duck" } }
+item { ToolButton(Icons.Filled.LibraryMusic, "Library") { extra = if (extra == "music") "" else "music" } }
 item {
     ToolButton(if (vm.recording) Icons.Filled.Stop else Icons.Filled.Mic, if (vm.recording) "Stop" else "Voiceover") {
         if (vm.recording) vm.stopVoiceover() else mic.launch(Manifest.permission.RECORD_AUDIO)
@@ -719,13 +723,23 @@ ToolButton(Icons.Filled.Close, "Clear beats", enabled = vm.project.beatMarkersMs
 }
 }
 }
+}
 @Composable
 private fun TextPanel(vm: EditorViewModel, onAddText: () -> Unit, onEditText: () -> Unit) {
 var style by remember { mutableStateOf(false) }
+var extra by remember { mutableStateOf("") }
 val selected = vm.selectedOverlay?.takeIf { it.kind == OverlayKind.TEXT }
 Column {
 if (style && selected != null) TextStylePanel(vm, selected)
+if (extra == "anim" && selected != null) TextAnimPanel(vm, selected)
+if (extra == "font" && selected != null) FontLibrary(vm, selected)
 ToolRow {
+item { ToolButton(Icons.Filled.Animation, "Animation") {
+if (selected == null) vm.announce("Select a text layer first") else extra = if (extra == "anim") "" else "anim"
+} }
+item { ToolButton(Icons.Filled.FontDownload, "Font") {
+if (selected == null) vm.announce("Select a text layer first") else extra = if (extra == "font") "" else "font"
+} }
 item { ToolButton(Icons.Filled.Palette, "Style") {
 if (selected == null) vm.announce("Select a text layer first") else style = !style
 } }
@@ -1065,7 +1079,7 @@ private fun TextBoxLayer(vm: EditorViewModel) {
     val context = LocalContext.current
     val ph = vm.playheadMs
     val boxed = vm.project.overlays.filter {
-        it.kind == OverlayKind.TEXT && it.bgOpacity > 0f && ph >= it.startMs && ph < it.endMs
+        it.kind == OverlayKind.TEXT && (it.bgOpacity > 0f || it.customRender) && ph >= it.startMs && ph < it.endMs
     }
     if (boxed.isEmpty()) return
     BoxWithConstraints(Modifier.aspectRatio(vm.project.aspect.ratio).clipToBounds()) {
@@ -1073,19 +1087,19 @@ private fun TextBoxLayer(vm: EditorViewModel) {
         val h = constraints.maxHeight
         boxed.forEach { o ->
             key(o.id) {
-                val image = remember(o.label, o.style, o.font, o.bgColor, o.bgOpacity, o.bgRadius, w, h) {
-                    val file = File(context.cacheDir, "textbox_${o.id}.png")
-                    OverlayRenderer.renderToPng(o.copy(posX = 0.5f, posY = 0.5f), w, h, file)
-                    BitmapFactory.decodeFile(file.absolutePath).asImageBitmap()
+                val anim = o.animAt(ph - o.startMs)
+                val chars = OverlayRenderer.visibleChars(o.label, anim.reveal)
+                val image = remember(o.label, o.style, o.font, o.fontName, o.bgColor, o.bgOpacity, o.bgRadius, chars, w, h) {
+                    OverlayRenderer.renderBitmap(o.copy(posX = 0.5f, posY = 0.5f), w, h, anim.reveal).asImageBitmap()
                 }
                 val pose = o.poseAt(ph - o.startMs)
                 Image(image, null, Modifier.fillMaxSize().graphicsLayer {
                     translationX = (pose.posX - 0.5f) * w
-                    translationY = (pose.posY - 0.5f) * h
+                    translationY = (pose.posY - 0.5f + anim.dy) * h
                     scaleX = pose.scale
                     scaleY = pose.scale
                     rotationZ = pose.rotationDeg
-                    alpha = pose.opacity
+                    alpha = pose.opacity * anim.alpha
                 })
             }
         }

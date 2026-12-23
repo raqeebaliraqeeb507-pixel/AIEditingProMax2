@@ -52,10 +52,19 @@ data class Adjustments(
     val highlights: Float = 0f,
     val shadows: Float = 0f,
     val temperature: Float = 0f,
-    val tint: Float = 0f
+    val tint: Float = 0f,
+    /** 8 bands x (hue, saturation, luminance), each -1..1. */
+    val hsl: List<Float> = List(24) { 0f },
+    /** Master, R, G, B curves: output values at inputs 0, .25, .5, .75, 1. */
+    val curves: List<Float> = List(20) { (it % 5) / 4f },
+    /** Imported .cube file path, or "". */
+    val lutPath: String = ""
 ) {
+    val hasHsl: Boolean get() = hsl.any { it != 0f }
+    val hasCurves: Boolean get() = curves.indices.any { curves[it] != (it % 5) / 4f }
+    val hasGrade: Boolean get() = hasHsl || hasCurves || lutPath.isNotEmpty()
     val isToneNeutral: Boolean get() = highlights == 0f && shadows == 0f && temperature == 0f && tint == 0f
-    val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f && isToneNeutral
+    val isNeutral: Boolean get() = brightness == 0f && contrast == 1f && saturation == 1f && isToneNeutral && !hasGrade
 
     /** (gain, offset in 0..255) for r, g, b; shared by preview and export. */
     fun tone(): List<Pair<Float, Float>> {
@@ -162,6 +171,8 @@ data class AudioClip(
     val fadeOutMs: Long = 0L,
     val voiceEffect: VoiceEffect = VoiceEffect.NONE
 ) {
+    /** Recorded voiceover or text-to-speech (see EditorViewModel / VoiceTools file names). */
+    val isVoice: Boolean get() = uri.contains("/derived/vo_") || uri.contains("/derived/tts_")
     val durationMs: Long get() = trimEndMs - trimStartMs
     /** Loudness at [localMs] into the clip, with linear fades (matches FFmpeg afade). */
     fun gainAt(localMs: Long): Float {
@@ -175,6 +186,11 @@ data class AudioClip(
 }
 
 enum class OverlayKind { TEXT, STICKER, MEDIA }
+
+enum class TextAnim(val label: String) { NONE("None"), FADE("Fade"), TYPEWRITER("Typewriter"), BOUNCE("Bounce") }
+
+/** [dy] is a fraction of frame height; [reveal] is the fraction of characters shown. */
+data class AnimState(val alpha: Float = 1f, val dy: Float = 0f, val reveal: Float = 1f)
 
 /**
  * An item on the overlay track: text, an emoji sticker, or a picture-in-picture media overlay.
@@ -201,9 +217,45 @@ data class OverlayClip(
     /** Text background box. Opacity 0 means none; radius 0..1 is a fraction of half a line. */
     val bgColor: Int = 0xFF000000.toInt(),
     val bgOpacity: Float = 0f,
-    val bgRadius: Float = 0.3f
+    val bgRadius: Float = 0.3f,
+    val animIn: TextAnim = TextAnim.NONE,
+    val animOut: TextAnim = TextAnim.NONE,
+    val animLoop: TextAnim = TextAnim.NONE,
+    /** "" = use [font]; a system family name, or an absolute path to a downloaded .ttf. */
+    val fontName: String = ""
     ) {
     val endMs: Long get() = startMs + durationMs
+    val animated: Boolean get() = kind == OverlayKind.TEXT && (animIn != TextAnim.NONE || animOut != TextAnim.NONE || animLoop != TextAnim.NONE)
+    /** True when the preview must draw this with the export renderer. */
+    val customRender: Boolean get() = animated || (kind == OverlayKind.TEXT && fontName.isNotEmpty())
+    val inMs: Long get() = minOf(if (animIn == TextAnim.TYPEWRITER) 1500L else 500L, durationMs / 2).coerceAtLeast(1L)
+    val outMs: Long get() = minOf(if (animOut == TextAnim.TYPEWRITER) 1500L else 500L, durationMs / 2).coerceAtLeast(1L)
+
+    /** Shared by preview and export. */
+    fun animAt(localMs: Long): AnimState {
+        if (!animated) return AnimState()
+        var alpha = 1f
+        var dy = 0f
+        var reveal = 1f
+        fun bounce(p: Float) = (-0.15f * (1f - p) * kotlin.math.abs(kotlin.math.cos(p * Math.PI * 2.5))).toFloat()
+        fun apply(a: TextAnim, p: Float) {
+            when (a) {
+                TextAnim.FADE -> alpha *= p
+                TextAnim.TYPEWRITER -> reveal = minOf(reveal, p)
+                TextAnim.BOUNCE -> dy += bounce(p)
+                TextAnim.NONE -> Unit
+            }
+        }
+        apply(animIn, (localMs.toFloat() / inMs).coerceIn(0f, 1f))
+        apply(animOut, ((durationMs - localMs).toFloat() / outMs).coerceIn(0f, 1f))
+        when (animLoop) {
+            TextAnim.FADE -> alpha *= (0.65 + 0.35 * kotlin.math.cos(localMs * 2 * Math.PI / 1200)).toFloat()
+            TextAnim.TYPEWRITER -> reveal = minOf(reveal, ((localMs % 2500) / 1800f).coerceAtMost(1f))
+            TextAnim.BOUNCE -> dy -= (0.02 * kotlin.math.abs(kotlin.math.sin(Math.PI * localMs / 500))).toFloat()
+            TextAnim.NONE -> Unit
+        }
+        return AnimState(alpha, dy, reveal)
+    }
 
     val basePose: OverlayKeyframe get() = OverlayKeyframe(0L, posX, posY, scale, rotationDeg, opacity)
 
@@ -236,8 +288,20 @@ data class Project(
     val beatFlash: Boolean = false,
     val transitions: Boolean = false,
     /** Cut effect applied at the start of every clip: 0 none, 1 zoom punch, 2 shake. */
-    val motion: Int = 0
+    val motion: Int = 0,
+    val autoDuck: Boolean = false,
+    /** Music gain while speech plays, 0..1. */
+    val duckLevel: Float = 0.3f
     ) {
+    /** Music gain at [ms] from voiceover intervals, with 250 ms ramps (same curve as export). */
+    fun duckGain(ms: Long): Float {
+        if (!autoDuck) return 1f
+        val amount = audioClips.filter { it.isVoice && !it.muted }.fold(0f) { acc, v ->
+            acc + (minOf(ms - (v.startMs - 250), v.endMs + 250 - ms) / 250f).coerceIn(0f, 1f)
+        }.coerceAtMost(1f)
+        return 1f - (1f - duckLevel) * amount
+    }
+
     /** Length of the main video track. */
     val videoDurationMs: Long get() = videoClips.sumOf { it.durationMs }
 
