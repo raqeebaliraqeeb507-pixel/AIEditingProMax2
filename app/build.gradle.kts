@@ -61,7 +61,7 @@ android {
 }
 
 dependencies {
-    implementation("com.startapp:inapp-sdk:5.5.2")
+    implementation("com.startapp:inapp-sdk:5.1.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.datastore.preferences)
