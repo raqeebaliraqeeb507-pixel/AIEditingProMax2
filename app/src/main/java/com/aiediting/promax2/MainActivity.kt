@@ -19,6 +19,7 @@ import com.aiediting.promax2.ui.theme.AIEditingTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.startapp.sdk.adsbase.StartAppSDK.init(this, "211886407", false)
         enableEdgeToEdge()
         setContent {
             AIEditingTheme {
