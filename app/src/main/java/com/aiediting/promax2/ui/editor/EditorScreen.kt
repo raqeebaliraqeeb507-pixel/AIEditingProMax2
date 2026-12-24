@@ -1,4 +1,5 @@
 package com.aiediting.promax2.ui.editor
+import com.aiediting.promax2.ui.editor.StickerPanel
 import androidx.compose.material.icons.filled.ArrowBack
 import com.aiediting.promax2.data.OverlayClip
 import com.aiediting.promax2.util.OverlayRenderer
