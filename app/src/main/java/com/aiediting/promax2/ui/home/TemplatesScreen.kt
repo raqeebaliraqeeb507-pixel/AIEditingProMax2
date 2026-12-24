@@ -134,8 +134,8 @@ fun TemplatesScreen(onAutoEdit: (Uri, Boolean, Boolean) -> Unit, onOpen: (Templa
         if (list.isEmpty()) {
             Text(
                 if (vm.tag == TemplateTags.MINE)
-                    "You haven't published a template yet. Open a project and tap Post in the editor."
-                else "No templates in this category yet.",
+                    "آپ نے ابھی کوئی ٹیمپلیٹ پبلش نہیں کیا۔"
+                else "ابھی کوئی ٹیمپلیٹ موجود نہیں۔",
                 color = EditorColors.TextSecondary, fontSize = 13.sp,
                 modifier = Modifier.padding(24.dp)
             )

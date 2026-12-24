@@ -193,8 +193,18 @@ resolution = com.aiediting.promax2.data.ExportResolution.K4
 },
 onVoice = { pickFor(null, "VOICE") }
 )
-TAB_TEMPLATES -> TemplatesScreen(
-            onAutoEdit = { _, _, _ -> },onOpen = { pickForTemplate(it) })
+TAB_TEMPLATES -> {
+            val context = LocalContext.current
+            TemplatesScreen(
+            onAutoEdit = { uri, slow, clean ->
+                vm.create(listOf(uri), null, "Auto Edit") { id ->
+                    context.getSharedPreferences("auto_edit", android.content.Context.MODE_PRIVATE).edit()
+                        .putString(id, listOfNotNull("slow".takeIf { slow }, "clean".takeIf { clean }).joinToString(",")).apply()
+                    onOpenEditor(id, null)
+                }
+            },
+            onOpen = { pickForTemplate(it) })
+        }
 TAB_AI_LAB -> AILabScreen(
 initialTool = LabTool.values()[labTool],
 onEditVideo = { uri: Uri ->

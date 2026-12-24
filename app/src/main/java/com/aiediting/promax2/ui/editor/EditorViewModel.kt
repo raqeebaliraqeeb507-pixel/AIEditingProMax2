@@ -179,6 +179,14 @@ viewModelScope.launch {
 refreshWaveforms()
 syncPlaylist()
 viewModelScope.launch {
+    kotlinx.coroutines.yield() // run after all properties are initialised
+    val prefs = getApplication<Application>().getSharedPreferences("auto_edit", android.content.Context.MODE_PRIVATE)
+    val wanted = prefs.getString(projectId, null) ?: return@launch
+    prefs.edit().remove(projectId).apply() // apply only once
+    if ("clean" in wanted) change { it.copy(aiEnhance = true, aiDenoise = true) }
+    if ("slow" in wanted) smoothSlowMo()
+}
+viewModelScope.launch {
 while (isActive) {
 delay(if (isPlaying) 33L else 120L)
 try {

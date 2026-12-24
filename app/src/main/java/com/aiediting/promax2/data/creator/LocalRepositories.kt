@@ -106,7 +106,7 @@ class LocalTemplateRepository(context: Context) : TemplateRepository {
         val own = parseTemplates(p[MINE_KEY])
         val mine = own + parseTemplates(p[CLOUD_KEY]).filter { r -> own.none { it.id == r.id } }
         val extraUses = parseUses(p[USES_KEY])
-        (SampleTemplates.all + mine)
+        mine.filter { !it.isSample }
             .map { it.copy(uses = it.uses + (extraUses[it.id] ?: 0)) }
             .sortedByDescending { it.uses }
     }
