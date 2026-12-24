@@ -630,7 +630,8 @@ when (tool) {
 Tool.EDIT -> if (speedOpen) SpeedPanel(vm) else EditPanel(vm, onAddMedia) { onSpeedOpen(true) }
 Tool.AUDIO -> AudioPanel(vm, onAddAudio)
 Tool.TEXT -> TextPanel(vm, onAddText, onEditText)
-Tool.STICKERS -> StickerLibrary(vm) { StickerPanel(vm) }
+Tool.STICKERS -> StickerLibrary(vm) {
+    AudioExtras(vm) StickerPanel(vm) }
 Tool.OVERLAY -> OverlayPanel(vm, onAddOverlay)
 Tool.EFFECTS -> EffectsPanel(vm) { onToolIndex(Tool.PRO_FX.ordinal) }
 Tool.FILTERS -> FiltersPanel(vm)

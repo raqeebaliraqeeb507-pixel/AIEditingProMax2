@@ -468,6 +468,79 @@ change { it.copy(audioClips = it.audioClips + clip) }
 selection = Selection(Track.AUDIO, clip.id)
 }
 }
+// ---- Audius song search (free public API) ---------------------------------------------
+data class Song(val id: String, val title: String, val artist: String, val seconds: Int)
+var songs by mutableStateOf<List<Song>>(emptyList())
+    private set
+var previewingSong by mutableStateOf<String?>(null)
+    private set
+private var songPlayer: ExoPlayer? = null
+private val audius = "https://api.audius.co/v1/tracks"
+private fun streamUrl(id: String) = "$audius/$id/stream?app_name=AIEditingProMax2"
+
+private fun <R> open(url: String, read: (java.io.InputStream) -> R): R {
+    val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    c.connectTimeout = 15_000
+    c.readTimeout = 30_000
+    return try {
+        check(c.responseCode == 200)
+        c.inputStream.use(read)
+    } finally {
+        c.disconnect()
+    }
+}
+
+fun searchSongs(query: String) {
+    if (query.isBlank()) return
+    fetch("Searching…", {
+        val url = "$audius/search?app_name=AIEditingProMax2&query=" + Uri.encode(query.trim())
+        val data = org.json.JSONObject(open(url) { it.bufferedReader().readText() }).getJSONArray("data")
+        (0 until data.length()).map { data.getJSONObject(it) }
+            .filterNot { it.optBoolean("is_stream_gated") }
+            .map { Song(it.getString("id"), it.optString("title"), it.optJSONObject("user")?.optString("name").orEmpty(), it.optInt("duration")) }
+    }) {
+        songs = it
+        if (it.isEmpty()) say("No songs found")
+    }
+}
+
+fun previewSong(song: Song) {
+    if (previewingSong == song.id) return stopSongPreview()
+    pause()
+    val p = songPlayer ?: ExoPlayer.Builder(getApplication<Application>()).build().also { songPlayer = it }
+    p.setMediaItem(MediaItem.fromUri(streamUrl(song.id)))
+    p.prepare()
+    p.play()
+    previewingSong = song.id
+}
+
+fun stopSongPreview() {
+    songPlayer?.stop()
+    previewingSong = null
+}
+
+/** Downloads into cacheDir once, then adds it at [startMs] on the timeline. */
+fun useSong(song: Song, startMs: Long = playheadMs) {
+    stopSongPreview()
+    fetch("Loading music…", {
+        val dir = File(getApplication<Application>().cacheDir, "audius").apply { mkdirs() }
+        val file = File(dir, song.id.filter { it.isLetterOrDigit() } + ".mp3")
+        if (file.length() == 0L) {
+            val part = File(file.path + ".part")
+            open(streamUrl(song.id)) { input -> part.outputStream().use { input.copyTo(it) } }
+            check(part.renameTo(file))
+        }
+        file
+    }) { addSound(it, "${song.title} - ${song.artist}", startMs) }
+}
+
+/** Trim [fromMs]..[toMs] of the song and place it at [startMs] on the timeline. */
+fun setSongRange(id: String, fromMs: Long, toMs: Long, startMs: Long) = updateAudio(id) {
+    val from = fromMs.coerceIn(0L, (it.sourceDurationMs - 100).coerceAtLeast(0L))
+    val to = toMs.coerceIn((from + 100).coerceAtMost(it.sourceDurationMs), it.sourceDurationMs)
+    it.copy(trimStartMs = from, trimEndMs = to, startMs = startMs.coerceAtLeast(0L))
+}
+
 fun addMediaOverlay(uri: Uri) {
 if (project.videoClips.isEmpty()) return say("Add a video first")
 viewModelScope.launch {
@@ -1532,6 +1605,7 @@ runCatching { repo.upsert(project) }
 if (exportState is ExportUi.Running) runCatching { exporter.cancel() }
 runCatching { audio.releaseAll() }
 runCatching { player.release() }
+runCatching { songPlayer?.release() }
 super.onCleared()
 }
 class Factory(private val app: Application, private val projectId: String) : ViewModelProvider.Factory {
