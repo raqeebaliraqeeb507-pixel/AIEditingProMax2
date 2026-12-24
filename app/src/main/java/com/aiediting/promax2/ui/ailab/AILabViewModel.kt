@@ -35,20 +35,8 @@ ENHANCE("AI Enhance Video", "Scan, sharpen & brighten with Before / After")
 }
 class AILabViewModel(app: Application) : AndroidViewModel(app) {
 val settings = SettingsStore(app)
-private val engine = SteeringWheelEngine(app)
 private val i2v = ImageToVideoClient(app)
 private val exporter = ExportEngine(app)
-// ---- Steering wheel options ----------------------------------------------------------
-var photoA by mutableStateOf<Uri?>(null)
-var photoB by mutableStateOf<Uri?>(null)
-var holdSec by mutableFloatStateOf(1.8f)
-var turns by mutableIntStateOf(1)
-var clockwise by mutableStateOf(true)
-var blurFrames by mutableIntStateOf(7)
-var aspect by mutableStateOf(AspectRatio.PORTRAIT)
-var resolution by mutableStateOf(ExportResolution.P720)
-var useAiMotion by mutableStateOf(false)
-var aiPrompt by mutableStateOf("")
 // ---- Photo to Video options ----------------------------------------------------------
 var singlePhoto by mutableStateOf<Uri?>(null)
 var singlePrompt by mutableStateOf("")
@@ -61,16 +49,37 @@ private set
 var apiFailed by mutableStateOf(false)
 private set
 private val keys = app.getSharedPreferences("video_api", Context.MODE_PRIVATE)
-var apiKey by mutableStateOf(keys.getString("gemini_key", "").orEmpty())
-private set
+var provider by mutableStateOf(ImageToVideoClient.Provider.values()
+    .firstOrNull { it.name == keys.getString("provider", null) } ?: ImageToVideoClient.Provider.GEMINI)
+    private set
+var apiKey by mutableStateOf("")
+    private set
+var model by mutableStateOf("")
+    private set
+var endpoint by mutableStateOf(keys.getString("endpoint", "").orEmpty())
+    private set
+private val keyName get() = provider.name.lowercase() + "_key"
+fun selectProvider(p: ImageToVideoClient.Provider) {
+    provider = p
+    apiKey = keys.getString(keyName, "").orEmpty()
+    model = keys.getString(p.name + "_model", p.defaultModel).orEmpty()
+    keys.edit().putString("provider", p.name).apply()
+    error = null
+}
 fun saveApiKey(value: String) {
     apiKey = value.trim()
-    keys.edit().putString("gemini_key", apiKey).apply()
+    keys.edit().putString(keyName, apiKey).apply()
     error = null
     apiFailed = false
 }
-// ---- AI Enhance options ---------------------------------------------------------------
-var enhanceMedia by mutableStateOf<Uri?>(null)
+fun saveModel(value: String) {
+    model = value.trim()
+    keys.edit().putString(provider.name + "_model", model).apply()
+}
+fun saveEndpoint(value: String) {
+    endpoint = value.trim()
+    keys.edit().putString("endpoint", endpoint).apply()
+}
 // ---- Job state -----------------------------------------------------------------------
 var running by mutableStateOf(false)
 private set
@@ -100,6 +109,7 @@ private set
 private var draftFile: File? = null
 private var publishedUri: Uri? = null
 private var job: Job? = null
+init { selectProvider(provider) }
 private fun onFrame(b: Bitmap) {
 outputAspect = b.width / b.height.toFloat()
 previewFrame = b.asImageBitmap()
@@ -130,36 +140,11 @@ error = e.message ?: "Couldn't save the video"
 }
 }
 fun cancel() {
-engine.cancel()
 job?.cancel()
 running = false
 status = "Cancelled"
 progress = 0f
 previewFrame = null
-}
-fun generateSteering() {
-val a = photoA
-if (a == null) {
-error = "Pick at least one photo."
-return
-}
-val photos = listOfNotNull(a, photoB)
-val motion = if (useAiMotion) aiPrompt.ifBlank { "smooth cinematic push-in" } else null
-val params = SteeringParams(
-holdSec = holdSec, turns = turns, clockwise = clockwise, blurFrames = blurFrames,
-aspect = aspect, resolution = resolution
-)
-stageSource = a
-detected = if (motion != null) MotionSpec.parse(motion).labels else listOf("Steering wheel spin")
-launchJob { _ ->
-val sources = photos.map { SteeringWheelEngine.Source(it, motion) }
-engine.render(
-sources, params,
-onFrame = { onFrame(it) },
-onStatus = { status = it },
-onProgress = { progress = it }
-).getOrThrow()
-}
 }
 fun generatePhotoToVideo() {
 val photo = singlePhoto
@@ -172,11 +157,18 @@ val prompt = singlePrompt.trim()
 val words = spokenText
 val seconds = durationSec
 val key = apiKey
+val api = provider
+val apiModel = model
+val url = endpoint
+if (key.isBlank()) {
+    error = "${api.label} API key سیٹ نہیں ہے۔ اوپر والے خانے میں key پیسٹ کریں۔"
+    return
+}
 translatedPrompt = ""
 detected = listOf("${seconds}s") + if (words.isNotBlank()) listOf("Speech") else emptyList()
 launchJob(draft = true) { work ->
 val hash = MessageDigest.getInstance("SHA-256")
-    .digest("omni\u0000$photo\u0000$prompt\u0000$words\u0000$seconds".toByteArray())
+    .digest("$api\u0000$apiModel\u0000$url\u0000$photo\u0000$prompt\u0000$words\u0000$seconds".toByteArray())
     .joinToString("") { "%02x".format(it) }
 val root = File(getApplication<Application>().cacheDir, "p2v_cache").apply { mkdirs() }
 val cached = File(root, "$hash.mp4")
@@ -192,7 +184,8 @@ progress = -1f
 translatedPrompt = when {
     english.exists() -> english.readText()
     prompt.isEmpty() -> "Subtle natural motion with a slow cinematic push-in"
-    else -> i2v.translate(key, prompt)
+    api == ImageToVideoClient.Provider.GEMINI -> i2v.translate(key, prompt)
+    else -> prompt
 }
 english.writeText(translatedPrompt)
 val jpg = withContext(Dispatchers.IO) { exporter.prepareImage(photo, work, "p2v", 1280) }
@@ -201,7 +194,8 @@ val mp4 = i2v.generate(
     key, jpg, translatedPrompt, words, seconds, segments, work,
     onFrame = { b -> viewModelScope.launch { onFrame(b) } },
     onProgress = { progress = it },
-    onStatus = { status = it }
+    onStatus = { status = it },
+    provider = api, model = apiModel, endpoint = url
 )
 outputAspect = withContext(Dispatchers.IO) {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -247,10 +241,6 @@ running = false
 progress = 0f
 }
 }
-}
-override fun onCleared() {
-engine.cancel()
-super.onCleared()
 }
 }
 

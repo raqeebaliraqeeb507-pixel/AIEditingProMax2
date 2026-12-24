@@ -35,6 +35,14 @@ import kotlin.coroutines.resumeWithException
 class ImageToVideoClient(private val context: Context) {
     class ApiException(message: String) : Exception(message)
 
+    /** [maxClip] is the longest single request, in seconds. */
+    enum class Provider(val label: String, val maxClip: Int, val defaultModel: String) {
+        GEMINI("Gemini", MAX_CLIP, ""),
+        KLING("Kling", 10, "kling-v2-6"),
+        RUNWAY("Runway", 10, "gen4.5"),
+        CUSTOM("Custom", 10, "")
+    }
+
     /** Returns an English motion prompt that keeps the user's action, camera angle and speed. */
     suspend fun translate(apiKey: String, prompt: String): String {
         requireKey(apiKey)
@@ -68,9 +76,15 @@ class ImageToVideoClient(private val context: Context) {
         outDir: File,
         onFrame: (Bitmap) -> Unit = {},
         onProgress: (Float) -> Unit = {},
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        provider: Provider = Provider.GEMINI,
+        model: String = "",
+        endpoint: String = ""
     ): File = withContext(Dispatchers.IO) {
         requireKey(apiKey)
+        if (provider == Provider.CUSTOM && !endpoint.startsWith("https://")) {
+            throw ApiException("Custom endpoint کا https:// پتہ درج کریں۔")
+        }
         var speech: File? = null
         // Speech is made first, so text that does not fit fails before any paid call.
         if (spokenText.isNotBlank()) {
@@ -87,8 +101,8 @@ class ImageToVideoClient(private val context: Context) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(imageJpeg.absolutePath, bounds)
         val landscape = bounds.outWidth > bounds.outHeight * 1.1f
-        val parts = generateSequence(seconds) { (it - MAX_CLIP).takeIf { rest -> rest > 0 } }
-            .map { minOf(it, MAX_CLIP) }.toList()
+        val parts = generateSequence(seconds) { (it - provider.maxClip).takeIf { rest -> rest > 0 } }
+            .map { minOf(it, provider.maxClip) }.toList()
         var start = imageJpeg
         val clips = parts.mapIndexed { i, length ->
             currentCoroutineContext().ensureActive()
@@ -99,8 +113,11 @@ class ImageToVideoClient(private val context: Context) {
                 val lead = if (i == 0) "Use this image as the first frame."
                 else "Use this image as the first frame and continue the same motion without restarting it."
                 val voice = if (speech != null) " The main person talks naturally. No generated dialogue." else ""
-                render(apiKey, start, "$lead One continuous shot, no cuts, same camera and speed. $englishPrompt$voice",
-                    length, landscape, clip)
+                val text = "$lead One continuous shot, no cuts, same camera and speed. $englishPrompt$voice"
+                when (provider) {
+                    Provider.GEMINI -> render(apiKey, start, text, length, landscape, clip)
+                    else -> renderTask(provider, apiKey, model, endpoint, start, text, length, landscape, clip)
+                }
             }
             if (i < parts.lastIndex) {
                 start = File(outDir, "last_$i.jpg")
@@ -118,7 +135,64 @@ class ImageToVideoClient(private val context: Context) {
     }
 
     private fun requireKey(apiKey: String) {
-        if (apiKey.isBlank()) throw ApiException("ویڈیو API key سیٹ نہیں ہے۔ AI Settings میں اپنی Gemini API key درج کریں۔")
+        if (apiKey.isBlank()) throw ApiException("ویڈیو API key سیٹ نہیں ہے۔ AI Lab میں اپنی key پیسٹ کریں۔")
+    }
+
+    /** Kling, Runway and custom endpoints: create a task, poll it, download the clip. */
+    private suspend fun renderTask(
+        provider: Provider, apiKey: String, model: String, endpoint: String,
+        image: File, prompt: String, seconds: Int, landscape: Boolean, out: File
+    ) {
+        val b64 = Base64.encodeToString(image.readBytes(), Base64.NO_WRAP)
+        val auth = mutableMapOf("Authorization" to "Bearer $apiKey")
+        val body = JSONObject()
+        val url = when (provider) {
+            Provider.RUNWAY -> {
+                auth["X-Runway-Version"] = "2024-11-06"
+                body.put("model", model).put("promptImage", "data:image/jpeg;base64,$b64")
+                    .put("promptText", prompt.take(1000)).put("duration", seconds.coerceAtLeast(2))
+                    .put("ratio", if (landscape) "1280:720" else "720:1280")
+                "https://api.dev.runwayml.com/v1/image_to_video"
+            }
+            Provider.KLING -> {
+                body.put("model_name", model).put("image", b64).put("prompt", prompt.take(2500))
+                    .put("duration", if (seconds <= 5) "5" else "10")
+                "https://api-singapore.klingai.com/v1/videos/image2video"
+            }
+            else -> {
+                body.put("model", model).put("image", b64).put("prompt", prompt).put("duration", seconds)
+                endpoint
+            }
+        }
+        var reply = JSONObject(call(url, auth, body))
+        val poll = when (provider) {
+            Provider.RUNWAY -> "https://api.dev.runwayml.com/v1/tasks/" + reply.getString("id")
+            Provider.KLING -> url + "/" + (reply.optJSONObject("data")?.optString("task_id")
+                ?.takeIf { it.isNotEmpty() } ?: throw ApiException(reply.optString("message", "Kling error")))
+            else -> reply.optString("status_url")
+        }
+        var video = reply.optString("video_url")
+        var tries = 0
+        while (video.isEmpty()) {
+            if (poll.isEmpty() || ++tries > 180) throw ApiException("ویڈیو تیار نہیں ہو سکی۔")
+            // Never send the key to a different host.
+            if (URL(poll).protocol != "https" || URL(poll).host != URL(url).host) throw ApiException("غیر محفوظ status_url۔")
+            delay(5000)
+            reply = JSONObject(call(poll, auth))
+            val data = reply.optJSONObject("data") ?: reply
+            val state = data.optString("task_status", data.optString("status")).lowercase()
+            if (state == "failed" || state == "cancelled") throw ApiException("API نے کلپ مسترد کر دیا۔")
+            video = when (provider) {
+                Provider.RUNWAY -> reply.optJSONArray("output")?.optString(0).orEmpty()
+                Provider.KLING -> data.optJSONObject("task_result")?.optJSONArray("videos")
+                    ?.optJSONObject(0)?.optString("url").orEmpty()
+                else -> reply.optString("video_url")
+            }
+        }
+        if (!video.startsWith("https://")) throw ApiException("غیر محفوظ ویڈیو لنک۔")
+        val partial = File(out.path + ".part")
+        http(video, emptyMap(), null) { c -> partial.outputStream().use { c.inputStream.copyTo(it) } }
+        check(partial.renameTo(out)) { "ویڈیو محفوظ نہیں ہو سکی۔" }
     }
 
     private suspend fun render(apiKey: String, image: File, prompt: String, seconds: Int, landscape: Boolean, out: File) {
@@ -153,16 +227,19 @@ class ImageToVideoClient(private val context: Context) {
                 if (state == "FAILED" || ++tries > 120) throw ApiException("ویڈیو تیار نہیں ہو سکی۔ دوبارہ کوشش کریں۔")
                 delay(5000)
             }
-            http(uri, apiKey, null) { c -> partial.outputStream().use { c.inputStream.copyTo(it) } }
+            http(uri, mapOf("x-goog-api-key" to apiKey), null) { c -> partial.outputStream().use { c.inputStream.copyTo(it) } }
         }
         check(partial.renameTo(out)) { "ویڈیو محفوظ نہیں ہو سکی۔" }
     }
 
     private suspend fun request(url: String, apiKey: String, body: JSONObject? = null): String =
-        http(url, apiKey, body) { c -> c.inputStream.bufferedReader().readText() }
+        call(url, mapOf("x-goog-api-key" to apiKey), body)
+
+    private suspend fun call(url: String, headers: Map<String, String>, body: JSONObject? = null): String =
+        http(url, headers, body) { c -> c.inputStream.bufferedReader().readText() }
 
     /** One HTTP call. Cancelling the coroutine disconnects the socket. */
-    private suspend fun <T> http(url: String, apiKey: String, body: JSONObject?, read: (HttpURLConnection) -> T): T =
+    private suspend fun <T> http(url: String, headers: Map<String, String>, body: JSONObject?, read: (HttpURLConnection) -> T): T =
         coroutineScope {
             val c = URL(url).openConnection() as HttpURLConnection
             val watcher = launch { try { awaitCancellation() } finally { c.disconnect() } }
@@ -170,7 +247,7 @@ class ImageToVideoClient(private val context: Context) {
                 withContext(Dispatchers.IO) {
                     c.connectTimeout = 30_000
                     c.readTimeout = 600_000
-                    c.setRequestProperty("x-goog-api-key", apiKey)
+                    headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
                     if (body != null) {
                         c.requestMethod = "POST"
                         c.doOutput = true
@@ -207,26 +284,37 @@ class ImageToVideoClient(private val context: Context) {
         cont.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
     }.also { if (!it) throw ApiException("ویڈیو پراسیس نہیں ہو سکی (FFmpeg)۔") }
 
+    /** Normalises clips one at a time (low memory), then concatenates without re-encoding video. */
     private suspend fun join(clips: List<File>, speech: File?, seconds: Int, landscape: Boolean, out: File) {
         val (w, h) = if (landscape) 1280 to 720 else 720 to 1280
-        val graph = StringBuilder()
-        clips.indices.forEach { i ->
+        var codec = listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "20")
+        val parts = clips.mapIndexed { i, clip ->
+            val part = File(out.parentFile, "norm_$i.mp4")
             // Each later clip starts on the previous clip's last frame, so drop its first frame.
-            val skip = if (i > 0) "trim=start_frame=1,setpts=PTS-STARTPTS," else ""
-            graph.append("[$i:v]${skip}scale=$w:$h:force_original_aspect_ratio=decrease,")
-            graph.append("pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v$i];")
+            val vf = (if (i > 0) "trim=start_frame=1,setpts=PTS-STARTPTS," else "") +
+                "scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p"
+            suspend fun encode(silent: Boolean) {
+                val input = listOf("-y", "-i", clip.absolutePath) +
+                    if (silent) listOf("-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo") else emptyList()
+                ffmpeg(input + listOf("-map", "0:v:0", "-map", if (silent) "1:a" else "0:a:0", "-vf", vf) +
+                    codec + listOf("-c:a", "aac", "-ar", "44100", "-ac", "2", "-shortest", part.absolutePath))
+            }
+            suspend fun encodeAny() = try { encode(false) } catch (e: ApiException) { encode(true) }
+            try {
+                encodeAny()
+            } catch (e: ApiException) {
+                if (i > 0) throw e // one codec for every part
+                codec = listOf("-c:v", "mpeg4", "-q:v", "3")
+                encodeAny()
+            }
+            part
         }
-        clips.indices.forEach { graph.append("[v$it]"); if (speech == null) graph.append("[$it:a]") }
-        graph.append("concat=n=${clips.size}:v=1:a=${if (speech == null) 1 else 0}[v]")
-        graph.append(if (speech == null) "[a]" else ";[${clips.size}:a]apad[a]")
-        val inputs = (clips + listOfNotNull(speech)).flatMap { listOf("-i", it.absolutePath) }
-        val common = listOf("-y") + inputs + listOf("-filter_complex", graph.toString(), "-map", "[v]", "-map", "[a]",
-            "-c:a", "aac", "-b:a", "128k", "-t", String.format(Locale.US, "%d", seconds), "-movflags", "+faststart")
-        try {
-            ffmpeg(common + listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", out.absolutePath))
-        } catch (e: ApiException) {
-            ffmpeg(common + listOf("-c:v", "mpeg4", "-q:v", "3", out.absolutePath))
-        }
+        val list = File(out.parentFile, "concat.txt")
+        list.writeText(parts.joinToString("\n") { "file '${it.absolutePath}'" })
+        val voice = speech?.let { listOf("-i", it.absolutePath) } ?: emptyList()
+        val audio = if (speech == null) listOf("-map", "0:a") else listOf("-map", "1:a", "-af", "apad")
+        ffmpeg(listOf("-y", "-f", "concat", "-safe", "0", "-i", list.absolutePath) + voice + listOf("-map", "0:v") + audio +
+            listOf("-c:v", "copy", "-c:a", "aac", "-t", seconds.toString(), "-movflags", "+faststart", out.absolutePath))
     }
 
 /** On-device TextToSpeech. The text is passed through untouched. */
@@ -287,7 +375,7 @@ private suspend fun synthesize(text: String, out: File) = withContext(Dispatcher
     companion object {
         const val MAX_SPOKEN_CHARS = 1000
         const val MAX_CLIP = 15
-        val DURATIONS = listOf(5, 10, 15, 30, 45)
+        val DURATIONS = listOf(5, 15, 30, 60, 120, 300, 600)
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
         private const val TEXT_MODEL = "gemini-3.5-flash-lite"
         private const val VIDEO_MODEL = "gemini-omni-1.2-flash"

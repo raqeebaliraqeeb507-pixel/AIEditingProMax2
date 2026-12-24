@@ -28,6 +28,14 @@ class MeViewModel(app: Application) : AndroidViewModel(app) {
     var myTemplates by mutableStateOf<List<Template>>(emptyList())
         private set
 
+    private val extras = app.getSharedPreferences("creator_extras", Context.MODE_PRIVATE)
+    var tiktok by mutableStateOf(extras.getString("tiktok", "").orEmpty())
+        private set
+    fun saveTiktok(value: String) {
+        tiktok = value.trim()
+        extras.edit().putString("tiktok", tiktok).apply()
+    }
+
     val totalUses: Int get() = myTemplates.sumOf { it.uses }
 
     init {
@@ -74,6 +82,7 @@ class MeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
+        saveTiktok("")
         viewModelScope.launch { ServiceLocator.accounts.signOut() }
     }
 

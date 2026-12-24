@@ -97,6 +97,17 @@ private fun ProfileTab(vm: MeViewModel, settings: SettingsStore) {
         val profile = vm.profile
         if (vm.loaded) {
             if (profile == null || editing) {
+                val context = LocalContext.current
+                if (profile == null) Button(
+                    onClick = {
+                        vm.signInWithGoogle(context) {
+                            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                ) { Text("Continue with Google", fontWeight = FontWeight.Bold) }
+                Field("TikTok username or link (optional)", vm.tiktok) { vm.saveTiktok(it) }
                 ProfileForm(
                     initial = profile,
                     onSave = { name, user, bio, avatar ->
@@ -225,7 +236,7 @@ private fun ProfileForm(
         )
         if (initial == null) {
             Text(
-                "Your profile is stored on this device. Cloud sign-in plugs in here later.",
+                "Your profile is stored on this device.",
                 color = EditorColors.TextSecondary, fontSize = 11.sp
             )
         }

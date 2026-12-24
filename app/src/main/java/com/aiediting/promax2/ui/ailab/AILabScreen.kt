@@ -81,202 +81,59 @@ import com.aiediting.promax2.ui.theme.EditorColors
 import kotlin.math.roundToInt
 @Composable
 fun AILabScreen(initialTool: LabTool, onEditVideo: (Uri) -> Unit, onEnhance: (Uri) -> Unit = {}) {
-val vm: AILabViewModel = viewModel()
-var toolIndex by rememberSaveable(initialTool) { mutableIntStateOf(initialTool.ordinal) }
-val tool = LabTool.values()[toolIndex]
-Column(
-Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-verticalArrangement = Arrangement.spacedBy(14.dp)
-) {
-Text("AI Lab", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-LabTool.values().forEach { t ->
-val sel = t == tool
-Column(
-Modifier
-.weight(1f)
-.clip(RoundedCornerShape(14.dp))
-.background(EditorColors.Surface)
-.border(
-if (sel) 2.dp else 1.dp,
-if (sel) EditorColors.Cyan else EditorColors.Outline,
-RoundedCornerShape(14.dp)
-)
-.clickable(enabled = !vm.running) { toolIndex = t.ordinal }
-.padding(12.dp)
-) {
-Text(t.title, color = if (sel) EditorColors.Cyan else Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-Text(t.subtitle, color = EditorColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    val vm: AILabViewModel = viewModel()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.singlePhoto = uri
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("AI Lab", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ImageToVideoClient.Provider.values().toList()) { p ->
+                LabChip(p.label, vm.provider == p) { if (!vm.running) vm.selectProvider(p) }
+            }
+        }
+        OutlinedTextField(
+            value = vm.apiKey, onValueChange = { vm.saveApiKey(it) }, singleLine = true, enabled = !vm.running,
+            label = { Text("${vm.provider.label} API key") },
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+        )
+        if (vm.provider == ImageToVideoClient.Provider.CUSTOM) OutlinedTextField(
+            value = vm.endpoint, onValueChange = { vm.saveEndpoint(it) }, singleLine = true,
+            label = { Text("Endpoint (https)") }, modifier = Modifier.fillMaxWidth()
+        )
+        if (vm.provider != ImageToVideoClient.Provider.GEMINI) OutlinedTextField(
+            value = vm.model, onValueChange = { vm.saveModel(it) }, singleLine = true,
+            label = { Text("Model") }, modifier = Modifier.fillMaxWidth()
+        )
+        PhotoSlot(
+            "Photo", vm.singlePhoto, Modifier.width(180.dp),
+            onPick = { picker.launch(arrayOf("image/*")) }, onClear = { vm.singlePhoto = null }
+        )
+        OutlinedTextField(
+            value = vm.singlePrompt, onValueChange = { vm.singlePrompt = it },
+            label = { Text("Prompt") }, minLines = 3, modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = vm.spokenText,
+            onValueChange = { if (it.length <= ImageToVideoClient.MAX_SPOKEN_CHARS) vm.spokenText = it },
+            label = { Text("Spoken words (optional)") }, modifier = Modifier.fillMaxWidth()
+        )
+        Text("Duration", color = Color.White, fontSize = 13.sp)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ImageToVideoClient.DURATIONS) { d ->
+                LabChip(if (d < 60) "${d}s" else "${d / 60} min", vm.durationSec == d) { vm.durationSec = d }
+            }
+        }
+        val clips = (vm.durationSec + vm.provider.maxClip - 1) / vm.provider.maxClip
+        Text("$clips paid API clip(s). Keep the app open while generating.", color = EditorColors.TextSecondary, fontSize = 11.sp)
+        GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
+        JobStatus(vm, onEditVideo)
+    }
 }
-}
-}
-when (tool) {
-LabTool.STEERING -> SteeringPanel(vm)
-LabTool.PHOTO_TO_VIDEO -> PhotoToVideoPanel(vm)
-LabTool.ENHANCE -> EnhancePanel(vm, onEnhance)
-}
-JobStatus(vm, onEditVideo)
-}
-}
-// ---------------------------------------------------------------------------------------------
-//  Steering wheel
-// ---------------------------------------------------------------------------------------------
-@Composable
-private fun SteeringPanel(vm: AILabViewModel) {
-var slot by remember { androidx.compose.runtime.mutableStateOf(0) }
-val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-if (uri != null) if (slot == 0) vm.photoA = uri else vm.photoB = uri
-}
-Text(
-"Pick one or two photos. With two, photo 1 spins out and photo 2 spins in. With one, it spins in, holds, and spins out.",
-color = EditorColors.TextSecondary, fontSize = 12.sp
-)
-Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-PhotoSlot("Photo 1", vm.photoA, Modifier.weight(1f), onPick = { slot = 0; picker.launch(arrayOf("image/*")) }, onClear = null)
-PhotoSlot(
-"Photo 2 (optional)", vm.photoB, Modifier.weight(1f),
-onPick = { slot = 1; picker.launch(arrayOf("image/*")) },
-onClear = { vm.photoB = null }
-)
-}
-LabeledSlider("Hold time", "${"%.1f".format(vm.holdSec)} s", vm.holdSec, 1f..4f, 0) { vm.holdSec = it }
-LabeledSlider("Motion blur", "${vm.blurFrames} frames", vm.blurFrames.toFloat(), 3f..11f, 3) {
-val v = it.roundToInt()
-vm.blurFrames = if (v % 2 == 0) v + 1 else v
-}
-ChipRow("Spins") {
-(1..3).forEach { n ->
-LabChip("$n", vm.turns == n) { vm.turns = n }
-}
-}
-ChipRow("Direction") {
-LabChip("Clockwise", vm.clockwise) { vm.clockwise = true }
-LabChip("Counter-clockwise", !vm.clockwise) { vm.clockwise = false }
-}
-ChipRow("Canvas") {
-AspectRatio.values().forEach { a -> LabChip(a.label, vm.aspect == a) { vm.aspect = a } }
-}
-ChipRow("Quality") {
-listOf(ExportResolution.P720, ExportResolution.P1080).forEach { r ->
-LabChip(r.label, vm.resolution == r) { vm.resolution = r }
-}
-}
-Row(verticalAlignment = Alignment.CenterVertically) {
-Column(Modifier.weight(1f)) {
-Text("Prompt-driven motion on the photo", color = Color.White, fontSize = 14.sp)
-Text(
-"Free and on-device. Rain, snow, sparks, zoom, shake, neon… are added to the photo before it spins.",
-color = EditorColors.TextSecondary, fontSize = 11.sp
-)
-}
-Switch(
-checked = vm.useAiMotion, onCheckedChange = { vm.useAiMotion = it },
-colors = SwitchDefaults.colors(checkedTrackColor = EditorColors.Cyan, checkedThumbColor = Color.Black)
-)
-}
-if (vm.useAiMotion) {
-OutlinedTextField(
-value = vm.aiPrompt, onValueChange = { vm.aiPrompt = it },
-label = { Text("Motion prompt (optional)") },
-placeholder = { Text("rain, slow zoom in, neon glow") },
-modifier = Modifier.fillMaxWidth()
-)
-PromptChips { vm.aiPrompt = (vm.aiPrompt + " " + it).trim() }
-}
-GenerateButton(vm, "Generate transition") { vm.generateSteering() }
-}
-// ---------------------------------------------------------------------------------------------
-//  Photo to Video
-// ---------------------------------------------------------------------------------------------
-@Composable
-private fun PhotoToVideoPanel(vm: AILabViewModel) {
-val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-if (uri != null) vm.singlePhoto = uri
-}
-Text(
-"اپنی تصویر سے AI ویڈیو بنائیں۔ پرامپٹ اردو، رومن اردو یا انگلش میں لکھیں۔ تصویر اور پرامپٹ Google Gemini API کو بھیجے جاتے ہیں اور ہر سیکنڈ کی فیس لگ سکتی ہے۔",
-color = EditorColors.TextSecondary, fontSize = 12.sp
-)
-PhotoSlot(
-"Photo", vm.singlePhoto, Modifier.width(180.dp),
-onPick = { picker.launch(arrayOf("image/*")) },
-onClear = { vm.singlePhoto = null }
-)
-OutlinedTextField(
-value = vm.singlePrompt, onValueChange = { vm.singlePrompt = it },
-label = { Text("Describe the motion") },
-placeholder = { Text("camera aahista aage aaye, baal hawa mein hilein") },
-modifier = Modifier.fillMaxWidth()
-)
-PromptChips { vm.singlePrompt = (vm.singlePrompt + " " + it).trim() }
-ChipRow("Duration") {
-ImageToVideoClient.DURATIONS.forEach { d -> LabChip("${d}s", vm.durationSec == d) { vm.durationSec = d } }
-}
-AiSettingsButton(vm)
-OutlinedTextField(
-value = vm.spokenText,
-onValueChange = { if (it.length <= ImageToVideoClient.MAX_SPOKEN_CHARS) vm.spokenText = it },
-label = { Text("Exact spoken words") },
-supportingText = { Text("${vm.spokenText.length}/${ImageToVideoClient.MAX_SPOKEN_CHARS} · spoken as written, on your phone") },
-modifier = Modifier.fillMaxWidth()
-)
-GenerateButton(vm, "Generate video") { vm.generatePhotoToVideo() }
-if (vm.translatedPrompt.isNotEmpty()) {
-Text("API کو بھیجا گیا پرامپٹ:\n${vm.translatedPrompt}", color = Color.White, fontSize = 12.sp)
-}
-}
-@Composable
-private fun AiSettingsButton(vm: AILabViewModel) {
-var open by remember { mutableStateOf(false) }
-var key by remember { mutableStateOf("") }
-OutlinedButton(onClick = { key = vm.apiKey; open = true }) { Text("AI Settings", color = EditorColors.Cyan) }
-if (open) AlertDialog(
-onDismissRequest = { open = false },
-title = { Text("AI Settings") },
-text = {
-OutlinedTextField(
-value = key, onValueChange = { key = it }, singleLine = true,
-label = { Text("Gemini API key") },
-visualTransformation = PasswordVisualTransformation()
-)
-},
-confirmButton = { TextButton(onClick = { vm.saveApiKey(key); open = false }) { Text("Save") } },
-dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } }
-)
-}
-// ---------------------------------------------------------------------------------------------
-//  AI Enhance Video
-// ---------------------------------------------------------------------------------------------
-@Composable
-private fun EnhancePanel(vm: AILabViewModel, onEnhance: (Uri) -> Unit) {
-val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-if (uri != null) vm.enhanceMedia = uri
-}
-Text(
-"Pick a video or photo. The editor opens with a live scan, then applies sharpness, contrast, " +
-"brightness and HD clarity, with a Before / After toggle and one-tap save.",
-color = EditorColors.TextSecondary, fontSize = 12.sp
-)
-PhotoSlot(
-"Video or photo", vm.enhanceMedia, Modifier.width(180.dp),
-onPick = { picker.launch(arrayOf("video/*", "image/*")) },
-onClear = { vm.enhanceMedia = null }
-)
-Button(
-onClick = {
-val uri = vm.enhanceMedia
-if (uri == null) picker.launch(arrayOf("video/*", "image/*")) else onEnhance(uri)
-},
-modifier = Modifier.fillMaxWidth().height(52.dp),
-shape = RoundedCornerShape(14.dp),
-colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Cyan, contentColor = Color.Black)
-) {
-Text(
-if (vm.enhanceMedia == null) "Choose video or photo" else "AI Enhance Video",
-fontWeight = FontWeight.Bold, fontSize = 16.sp
-)
-}
-}
+
 // ---------------------------------------------------------------------------------------------
 //  Shared pieces
 // ---------------------------------------------------------------------------------------------
@@ -442,7 +299,6 @@ Text(
 it, color = EditorColors.Danger, fontSize = 12.sp,
 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(EditorColors.Surface).padding(12.dp)
 )
-if (vm.apiFailed) AiSettingsButton(vm)
 }
 vm.resultUri?.let { uri ->
 if (vm.resultDraft) {
